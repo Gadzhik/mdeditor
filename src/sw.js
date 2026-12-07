@@ -1,15 +1,15 @@
-// Service worker MD Editor. Версию и список файлов подставляет плагин в vite.config.ts.
+// MD Editor service worker. The version and file list are filled in by a plugin in vite.config.ts.
 const VERSION = '__VERSION__'
 const PRECACHE = __PRECACHE__
 const CACHE = `mdeditor-${VERSION}`
-const RUNTIME = 'mdeditor-runtime' // ресурсы pdf.js: шрифты, cmaps — по мере надобности
+const RUNTIME = 'mdeditor-runtime' // pdf.js resources (fonts, cmaps), cached as needed
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.addAll(['/', ...PRECACHE])))
 })
 
-// Новая версия включается, когда закрыты все окна старой: иначе открытая страница
-// не найдёт свои старые чанки, которые сборка уже удалила.
+// A new version activates once all windows of the old one are closed: otherwise an open page
+// would not find its old chunks, which the build has already removed.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k.startsWith('mdeditor-') && k !== CACHE && k !== RUNTIME).map((k) => caches.delete(k)))),
@@ -21,7 +21,7 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url)
   if (req.method !== 'GET' || url.origin !== location.origin) return
 
-  // страница: сначала сервер (свежая версия), без сервера — из кэша
+  // the page: server first (fresh version), from the cache when there is no server
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
@@ -36,7 +36,7 @@ self.addEventListener('fetch', (event) => {
 
   const cacheName = url.pathname.startsWith('/pdfjs/') ? RUNTIME : CACHE
   event.respondWith(
-    // ignoreVary: сервер отдаёт «Vary: Origin», а модули запрашиваются с Origin, кэш — без
+    // ignoreVary: the server sends "Vary: Origin" and modules are requested with Origin, but the cache without
     caches.match(req, { ignoreVary: true }).then(
       (hit) =>
         hit ||

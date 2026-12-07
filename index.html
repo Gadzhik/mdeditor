@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -9,57 +9,67 @@
     <meta name="theme-color" content="#2b3240" />
   </head>
   <body>
+    <!-- English text is the default; data-i18n* attributes are translated by src/i18n.ts -->
     <header id="toolbar">
-      <button id="btn-sidebar" class="icon" title="Боковая панель (Ctrl+\)">☰</button>
-      <button id="btn-new" title="Новый документ">Новый</button>
-      <button id="btn-open" title="Открыть файл (Ctrl+O)">Открыть</button>
-      <button id="btn-folder" title="Открыть папку">Папка</button>
-      <button id="btn-save" title="Сохранить (Ctrl+S), сохранить как (Ctrl+Shift+S)">Сохранить</button>
+      <button id="btn-sidebar" class="icon" data-i18n-title="sidebar.title" title="Sidebar (Ctrl+\)">☰</button>
+      <button id="btn-new" data-i18n="new" data-i18n-title="new.title" title="New document">New</button>
+      <button id="btn-open" data-i18n="open" data-i18n-title="open.title" title="Open file (Ctrl+O)">Open</button>
+      <div id="recent-ctl">
+        <button id="btn-recent" data-i18n="recent" data-i18n-title="recent.title" title="Recently opened files">Recent</button>
+        <div id="recent-pop" hidden>
+          <div id="recent-list"></div>
+          <button id="recent-clear" data-i18n="recent.clear">Clear history</button>
+        </div>
+      </div>
+      <button id="btn-folder" data-i18n="folder" data-i18n-title="folder.title" title="Open folder">Folder</button>
+      <button id="btn-save" data-i18n="save" data-i18n-title="save.title" title="Save (Ctrl+S), save as (Ctrl+Shift+S)">Save</button>
       <span id="filename"></span>
       <span class="spacer"></span>
       <span id="stats"></span>
       <div class="seg" id="mode-switch">
-        <button data-mode="editor" title="Только редактор (Alt+1)">Редактор</button>
-        <button data-mode="split" title="Редактор и превью (Alt+2)">Split</button>
-        <button data-mode="preview" title="Режим чтения (Alt+3)">Чтение</button>
+        <button data-mode="editor" data-i18n="mode.editor" data-i18n-title="mode.editor.title" title="Editor only (Alt+1)">Editor</button>
+        <button data-mode="split" data-i18n="mode.split" data-i18n-title="mode.split.title" title="Editor and preview (Alt+2)">Split</button>
+        <button data-mode="preview" data-i18n="mode.preview" data-i18n-title="mode.preview.title" title="Reading mode (Alt+3)">Read</button>
       </div>
-      <button id="btn-zoom" title="Масштаб текста (Ctrl+= / Ctrl+− / Ctrl+0). Клик возвращает 100%">100%</button>
+      <button id="btn-zoom" data-i18n-title="zoom.title" title="Text zoom (Ctrl+= / Ctrl+− / Ctrl+0). Click to reset to 100%">100%</button>
       <div id="width-ctl">
-        <button id="btn-width" class="icon" title="Ширина текста (Alt+[ / Alt+])">↔</button>
+        <button id="btn-width" class="icon" data-i18n-title="width.title" title="Text width (Alt+[ / Alt+])">↔</button>
         <div id="width-pop" hidden>
-          <div class="row"><span>Ширина текста</span><output id="width-val"></output></div>
+          <div class="row"><span data-i18n="width.label">Text width</span><output id="width-val"></output></div>
           <input type="range" id="width-range" min="500" max="2000" step="20" />
-          <label class="row"><input type="checkbox" id="width-full" /> Во всю ширину</label>
+          <label class="row"><input type="checkbox" id="width-full" /> <span data-i18n="width.full">Full width</span></label>
         </div>
       </div>
-      <button id="btn-notes" title="Заметки к тексту. Выделите фрагмент и нажмите Alt+N, чтобы добавить">Заметки<span id="notes-count"></span></button>
-      <button id="btn-install" hidden title="Установить как приложение: откроется отдельным окном и сможет открывать .md и .pdf по двойному клику">Установить</button>
-      <button id="btn-theme" title="Тема"></button>
+      <button id="btn-notes" data-i18n-title="notes.title" title="Notes on text. Select a passage and press Alt+N to add one"><span data-i18n="notes">Notes</span><span id="notes-count"></span></button>
+      <button id="btn-install" hidden data-i18n="install" data-i18n-title="install.title" title="Install as an app: opens in its own window and can open .md and .pdf files on double-click">Install</button>
+      <button id="btn-lang" data-i18n-title="lang.title" title="Interface language"></button>
+      <button id="btn-theme" data-i18n-title="theme.title" title="Theme"></button>
     </header>
+    <nav id="tabs" hidden></nav>
     <main id="app" data-mode="split">
       <aside id="sidebar" hidden>
         <div id="sidebar-head">
-          <span id="folder-name">Папка не открыта</span>
-          <button id="btn-restore" hidden>Восстановить доступ</button>
+          <span id="folder-name" data-i18n="folder.none">No folder open</span>
+          <button id="btn-restore" hidden data-i18n="folder.restore">Restore access</button>
         </div>
         <nav id="tree"></nav>
       </aside>
       <section id="editor-pane"></section>
-      <div id="divider" title="Перетащите, чтобы изменить ширину"></div>
+      <div id="divider" data-i18n-title="divider.title" title="Drag to resize"></div>
       <article id="preview-pane"><div id="preview" class="markdown-body"></div></article>
       <section id="pdf-pane" class="invert" hidden>
         <div id="pdf-toolbar">
-          <button id="pdf-btn-side" title="Миниатюры страниц и оглавление">Панель</button>
+          <button id="pdf-btn-side" data-i18n="pdf.side" data-i18n-title="pdf.side.title" title="Page thumbnails and outline">Panel</button>
           <span class="pdf-pages">
-            <input id="pdf-page" type="number" min="1" value="1" title="Номер страницы" />
+            <input id="pdf-page" type="number" min="1" value="1" data-i18n-title="pdf.page.title" title="Page number" />
             <span>/</span>
             <span id="pdf-count">0</span>
           </span>
           <span class="pdf-zoom">
-            <button id="pdf-zoom-out" class="icon" title="Уменьшить (Ctrl+−)">−</button>
-            <select id="pdf-scale" title="Масштаб">
-              <option value="page-width">По ширине</option>
-              <option value="page-fit">Страница целиком</option>
+            <button id="pdf-zoom-out" class="icon" data-i18n-title="pdf.zoomOut.title" title="Zoom out (Ctrl+−)">−</button>
+            <select id="pdf-scale" data-i18n-title="pdf.scale.title" title="Zoom">
+              <option value="page-width" data-i18n="pdf.fitWidth">Fit width</option>
+              <option value="page-fit" data-i18n="pdf.fitPage">Whole page</option>
               <option value="0.5">50%</option>
               <option value="0.75">75%</option>
               <option value="1">100%</option>
@@ -69,63 +79,63 @@
               <option value="3">300%</option>
               <option data-custom hidden></option>
             </select>
-            <button id="pdf-zoom-in" class="icon" title="Увеличить (Ctrl+=)">+</button>
+            <button id="pdf-zoom-in" class="icon" data-i18n-title="pdf.zoomIn.title" title="Zoom in (Ctrl+=)">+</button>
           </span>
           <span class="spacer"></span>
           <span class="pdf-find">
-            <input id="pdf-find" type="search" placeholder="Поиск (Ctrl+F)" />
+            <input id="pdf-find" type="search" data-i18n-placeholder="pdf.find" placeholder="Search (Ctrl+F)" />
             <span id="pdf-find-count"></span>
-            <button id="pdf-find-prev" class="icon" title="Предыдущее (Shift+Enter)">↑</button>
-            <button id="pdf-find-next" class="icon" title="Следующее (Enter)">↓</button>
+            <button id="pdf-find-prev" class="icon" data-i18n-title="pdf.findPrev.title" title="Previous (Shift+Enter)">↑</button>
+            <button id="pdf-find-next" class="icon" data-i18n-title="pdf.findNext.title" title="Next (Enter)">↓</button>
           </span>
-          <button id="pdf-invert" class="icon" title="Инвертировать страницы в тёмной теме">◑</button>
-          <button id="pdf-close" class="icon" title="Закрыть PDF и вернуться к заметке">✕</button>
+          <button id="pdf-invert" class="icon" data-i18n-title="pdf.invert.title" title="Invert pages in dark theme">◑</button>
+          <button id="pdf-close" class="icon" data-i18n-title="pdf.close.title" title="Close this PDF tab">✕</button>
         </div>
         <div id="pdf-body">
           <aside id="pdf-side" data-tab="thumbs">
             <div class="pdf-tabs">
-              <button data-tab="thumbs">Страницы</button>
-              <button data-tab="outline">Оглавление</button>
+              <button data-tab="thumbs" data-i18n="pdf.tab.thumbs">Pages</button>
+              <button data-tab="outline" data-i18n="pdf.tab.outline">Outline</button>
             </div>
             <div id="pdf-thumbs"></div>
             <nav id="pdf-outline"></nav>
           </aside>
           <div id="pdf-main">
             <div id="pdf-container" tabindex="0"><div id="pdf-viewer" class="pdfViewer"></div></div>
-            <div id="pdf-loading" hidden>Загрузка…</div>
+            <div id="pdf-loading" hidden data-i18n="pdf.loading">Loading…</div>
           </div>
         </div>
       </section>
       <aside id="notes-panel" hidden>
         <div id="notes-head">
-          <span>Заметки</span>
+          <span data-i18n="notes">Notes</span>
           <span class="spacer"></span>
           <div id="notes-export-wrap">
-            <button id="notes-export" title="Экспорт заметок в Markdown">Экспорт</button>
+            <button id="notes-export" data-i18n="notes.export" data-i18n-title="notes.export.title" title="Export notes to Markdown">Export</button>
             <div id="notes-export-menu" hidden>
-              <button data-export="file">Сохранить в файл .md</button>
-              <button data-export="copy">Скопировать как Markdown</button>
-              <button data-export="open">Открыть в редакторе</button>
+              <button data-export="file" data-i18n="notes.exportFile">Save to .md file</button>
+              <button data-export="copy" data-i18n="notes.exportCopy">Copy as Markdown</button>
+              <button data-export="open" data-i18n="notes.exportOpen">Open in the editor</button>
             </div>
           </div>
-          <button id="notes-close" class="icon" title="Скрыть панель">✕</button>
+          <button id="notes-close" class="icon" data-i18n-title="notes.hide" title="Hide panel">✕</button>
         </div>
         <div id="notes-list"></div>
         <div id="notes-where"></div>
       </aside>
     </main>
-    <button id="note-add" hidden title="Добавить заметку к выделенному (Alt+N)">＋ Заметка</button>
+    <button id="note-add" hidden data-i18n="note.add" data-i18n-title="note.add.title" title="Add a note to the selection (Alt+N)">＋ Note</button>
     <div id="note-pop" hidden>
       <blockquote id="note-pop-quote"></blockquote>
-      <textarea id="note-pop-text" rows="4" placeholder="Текст заметки (можно оставить пустым — тогда это просто выделение)"></textarea>
+      <textarea id="note-pop-text" rows="4" data-i18n-placeholder="note.placeholder" placeholder="Note text (may be left empty to just highlight the passage)"></textarea>
       <div class="note-pop-row">
-        <button id="note-pop-del">Удалить</button>
+        <button id="note-pop-del" data-i18n="note.delete">Delete</button>
         <span class="spacer"></span>
-        <button id="note-pop-cancel" title="Esc">Отмена</button>
-        <button id="note-pop-save" class="primary" title="Ctrl+Enter">Сохранить</button>
+        <button id="note-pop-cancel" title="Esc" data-i18n="note.cancel">Cancel</button>
+        <button id="note-pop-save" class="primary" title="Ctrl+Enter" data-i18n="note.save">Save</button>
       </div>
     </div>
-    <div id="dropzone" hidden><div>Отпустите файл (.md, .pdf) или папку, чтобы открыть</div></div>
+    <div id="dropzone" hidden><div data-i18n="drop">Drop a file (.md, .pdf) or a folder to open it</div></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

@@ -1,18 +1,20 @@
-// Просмотр PDF на pdf.js. Модуль грузится лениво, при первом открытии PDF.
+// PDF viewing with pdf.js. The module is loaded lazily, when a PDF is opened for the first time.
 import * as pdfjsLib from 'pdfjs-dist'
 import type { PDFDocumentProxy, PDFDocumentLoadingTask } from 'pdfjs-dist'
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url'
 import 'pdfjs-dist/web/pdf_viewer.css'
 import { kvGet, kvSet } from './storage'
 import type { PdfAnchor, PdfRect } from './notes'
+import { t } from './i18n'
+import { smoothWheelZoom } from './zoom'
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = workerUrl
-// компоненты просмотрщика берут библиотеку из глобальной переменной,
-// поэтому импортируются только после её установки
+// the viewer components take the library from a global variable,
+// so they are imported only after it is set
 ;(globalThis as { pdfjsLib?: unknown }).pdfjsLib = pdfjsLib
 const { EventBus, PDFLinkService, PDFFindController, PDFViewer, FindState } = await import('pdfjs-dist/web/pdf_viewer.mjs')
 
-// cmaps, шрифты и wasm копируются в сборку плагином из vite.config.ts
+// cmaps, fonts and wasm are copied into the build by a plugin in vite.config.ts
 const ASSETS = `${import.meta.env.BASE_URL}pdfjs/`
 
 export interface PdfUi {
@@ -31,6 +33,7 @@ interface SavedPos {
   page: number
   frac: number
   scale: string
+  pages?: number // page count, for the "page N of M" in the history
 }
 
 interface OutlineItem {
@@ -40,9 +43,9 @@ interface OutlineItem {
   items: OutlineItem[]
 }
 
-const THUMB_WIDTH = 120 // CSS-пиксели
+const THUMB_WIDTH = 120 // CSS pixels
 
-// последний масштаб, выставленный пользователем: с ним открываются PDF без сохранённой позиции
+// the last zoom set by the user: PDFs without a saved position open with it
 const lastScale = {
   get(): string | null {
     try {
@@ -68,15 +71,15 @@ export class PdfReader {
   private posKey = ''
   private restore: SavedPos | null = null
   private saveTimer = 0
-  private applyingSaved = false // масштаб ставит программа, а не пользователь
+  private applyingSaved = false // the zoom is being set by the code, not the user
   hasOutline = false
-  // миниатюры рисуются по одной за раз и только видимые в панели
+  // thumbnails are drawn one at a time and only those visible in the panel
   private thumbObserver: IntersectionObserver
   private thumbQueue: number[] = []
   private thumbBusy = false
   private thumbGen = 0
   private activeThumb: HTMLElement | null = null
-  // заметки: прямоугольники подсветки по страницам
+  // notes: highlight rectangles per page
   private noteRects = new Map<number, { id: string; title: string; r: PdfRect }[]>()
   private flashId: string | null = null
   onNoteClick: ((id: string, near: DOMRect) => void) | null = null
@@ -101,7 +104,7 @@ export class PdfReader {
         ui.container.scrollTop = div.offsetTop + pos.frac * div.clientHeight
       }
     })
-    // pdf.js пересоздаёт содержимое страницы при перерисовке: возвращаем подсветку
+    // pdf.js recreates the page content on redraw: put the highlights back
     this.bus.on('pagerendered', ({ pageNumber }: { pageNumber: number }) => this.drawNotes(pageNumber))
     ui.container.addEventListener('click', (e) => this.hitNote(e))
     this.bus.on('pagechanging', ({ pageNumber }: { pageNumber: number }) => {
@@ -115,15 +118,15 @@ export class PdfReader {
     })
     const showCount = ({ matchesCount, state }: { matchesCount: { current: number; total: number }; state?: number }) => {
       if (!ui.find.value) ui.findCount.textContent = ''
-      else if (state === FindState.NOT_FOUND || matchesCount.total === 0) ui.findCount.textContent = 'нет'
+      else if (state === FindState.NOT_FOUND || matchesCount.total === 0) ui.findCount.textContent = t('pdf.findNone')
       else ui.findCount.textContent = `${matchesCount.current} / ${matchesCount.total}`
     }
     this.bus.on('updatefindmatchescount', showCount)
     this.bus.on('updatefindcontrolstate', showCount)
 
     ui.container.addEventListener('scroll', () => this.savePosSoon(), { passive: true })
-    // «По ширине» и «Страница целиком» пересчитываются при изменении области просмотра
-    // (открыли панель заметок, изменили окно), иначе страница обрезается
+    // "Fit width" and "Whole page" are recalculated when the viewport changes
+    // (notes panel opened, window resized), otherwise the page gets cut off
     let resizeFrame = 0
     new ResizeObserver(() => {
       cancelAnimationFrame(resizeFrame)
@@ -132,15 +135,26 @@ export class PdfReader {
         if (this.doc && this.viewer.pagesCount && ['page-width', 'page-fit', 'auto'].includes(v)) this.viewer.currentScaleValue = v
       })
     }).observe(ui.container)
-    // Ctrl+колесо: масштаб относительно курсора, а не масштаб всей страницы браузера
+    // Ctrl+wheel and touchpad pinch: smooth zoom around the cursor rather than zooming the
+    // whole browser page. While the gesture goes on, pdf.js scales the drawn pages with CSS
+    // and redraws them sharply after a pause (drawingDelay).
+    const wheelZoom = smoothWheelZoom({
+      min: 0.25,
+      max: 10,
+      start: () => this.viewer.currentScale,
+      apply: (scale, e) => {
+        // pdf.js keeps the scale to whole percents: skip frames that don't change it
+        const cur = this.viewer.currentScale
+        if (Math.round(scale * 100) !== Math.round(cur * 100))
+          this.viewer.updateScale({ scaleFactor: scale / cur, origin: [e.clientX, e.clientY], drawingDelay: 250 })
+      },
+    })
     ui.container.addEventListener(
       'wheel',
       (e) => {
         if (!e.ctrlKey && !e.metaKey) return
         e.preventDefault()
-        const opts = { origin: [e.clientX, e.clientY], drawingDelay: 200 }
-        if (e.deltaY < 0) this.viewer.increaseScale(opts)
-        else this.viewer.decreaseScale(opts)
+        if (this.doc) wheelZoom(e)
       },
       { passive: false },
     )
@@ -169,7 +183,7 @@ export class PdfReader {
         for (const e of entries) {
           const n = +(e.target as HTMLElement).dataset.page!
           if (e.isIntersecting) this.queueThumb(n)
-          else this.thumbQueue = this.thumbQueue.filter((q) => q !== n) // ушла из вида до отрисовки
+          else this.thumbQueue = this.thumbQueue.filter((q) => q !== n) // scrolled out of view before being drawn
         }
       },
       { root: ui.thumbs, rootMargin: '300px 0px' },
@@ -189,7 +203,7 @@ export class PdfReader {
 
   async open(data: ArrayBuffer) {
     await this.close()
-    const size = data.byteLength // буфер уходит в воркер и обнуляется
+    const size = data.byteLength // the buffer is transferred to the worker and emptied
     const task = pdfjsLib.getDocument({
       data,
       cMapUrl: `${ASSETS}cmaps/`,
@@ -199,18 +213,18 @@ export class PdfReader {
       iccUrl: `${ASSETS}iccs/`,
     })
     task.onPassword = (update: (pw: string) => void, reason: number) => {
-      const pw = prompt(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD ? 'Неверный пароль. Ещё раз:' : 'PDF защищён паролем:')
+      const pw = prompt(reason === pdfjsLib.PasswordResponses.INCORRECT_PASSWORD ? t('pdf.passwordWrong') : t('pdf.password'))
       if (pw === null) void task.destroy()
       else update(pw)
     }
     this.task = task
     const doc = await task.promise
     this.doc = doc
-    // одна программа может записать одинаковый ID в разные PDF, поэтому
-    // отпечаток дополняем числом страниц и размером файла
+    // one program may write the same ID into different PDFs, so
+    // the fingerprint is extended with the page count and file size
     this.posKey = `pdfpos:${doc.fingerprints[0]}:${doc.numPages}:${size}`
     this.restore = (await kvGet<SavedPos>(this.posKey)) ?? null
-    this.applyingSaved = true // до pagesinit масштаб выставляет просмотрщик
+    this.applyingSaved = true // until pagesinit the viewer sets the zoom
     this.ui.pageCount.textContent = String(doc.numPages)
     this.ui.page.max = String(doc.numPages)
     this.ui.page.value = '1'
@@ -240,12 +254,17 @@ export class PdfReader {
     if (task) await task.destroy()
   }
 
-  /** Идентификатор документа для запасного хранения заметок. */
+  /** Document identifier for the fallback notes storage. */
+  /** IndexedDB key of this document's saved reading position. */
+  get positionKey() {
+    return this.posKey
+  }
+
   get docKey() {
     return this.posKey.replace(/^pdfpos:/, '')
   }
 
-  /** Привязка для текущего выделения в тексте PDF. */
+  /** Anchor for the current selection in the PDF text. */
   selection(): { anchor: PdfAnchor; rect: DOMRect } | null {
     const sel = getSelection()
     if (!sel || sel.isCollapsed || !sel.rangeCount) return null
@@ -253,7 +272,7 @@ export class PdfReader {
     if (!this.ui.viewer.contains(range.commonAncestorContainer)) return null
     const quote = sel.toString().replace(/\s+/g, ' ').trim()
     if (!quote) return null
-    // страницы рядом с текущей: выделение не бывает длиннее пары страниц
+    // pages near the current one: a selection never spans more than a couple of pages
     const cur = this.viewer.currentPageNumber
     const pages: { n: number; box: DOMRect }[] = []
     for (let n = Math.max(1, cur - 2); n <= Math.min(this.viewer.pagesCount, cur + 3); n++) {
@@ -285,7 +304,7 @@ export class PdfReader {
     for (let n = 1; n <= this.viewer.pagesCount; n++) this.drawNotes(n)
   }
 
-  /** Прокрутить к заметке и ненадолго выделить её. */
+  /** Scroll to a note and briefly highlight it. */
   revealNote(id: string, rects: PdfRect[]) {
     const first = rects[0]
     if (!first || first.page > this.viewer.pagesCount) return
@@ -319,7 +338,7 @@ export class PdfReader {
     div.appendChild(layer)
   }
 
-  /** Подсветка не перехватывает мышь (иначе текст не выделить), поэтому попадание считаем сами. */
+  /** Highlights don't capture the mouse (otherwise text couldn't be selected), so hit-testing is done here. */
   private hitNote(e: MouseEvent) {
     if (!this.onNoteClick || !getSelection()?.isCollapsed) return
     const page = (e.target as HTMLElement).closest<HTMLElement>('.page')
@@ -335,11 +354,12 @@ export class PdfReader {
     this.onNoteClick(hit.id, new DOMRect(b.left + r.x * b.width, b.top + r.y * b.height, r.w * b.width, r.h * b.height))
   }
 
+  // a plain 10% step: pdf.js's own steps round to 0.1 and jump 1.0 → 1.1 → 1.3 → 1.5
   zoomIn() {
-    this.viewer.increaseScale()
+    this.viewer.updateScale({ scaleFactor: 1.1 })
   }
   zoomOut() {
-    this.viewer.decreaseScale()
+    this.viewer.updateScale({ scaleFactor: 1 / 1.1 })
   }
   zoomReset() {
     this.viewer.currentScaleValue = 'page-width'
@@ -394,17 +414,17 @@ export class PdfReader {
     const div = this.viewer.getPageView(page - 1)?.div
     if (!div) return
     const frac = (this.ui.container.scrollTop - div.offsetTop) / (div.clientHeight || 1)
-    void kvSet(this.posKey, { page, frac, scale: this.viewer.currentScaleValue } satisfies SavedPos)
+    void kvSet(this.posKey, { page, frac, scale: this.viewer.currentScaleValue, pages: this.viewer.pagesCount } satisfies SavedPos)
   }
 
-  /** Прокрутить панель миниатюр к текущей странице (когда панель снова показана). */
+  /** Scroll the thumbnail panel to the current page (when the panel is shown again). */
   revealThumb() {
     const t = this.activeThumb
     const panel = this.ui.thumbs
     if (!t || !panel.offsetParent) return
     const r = t.getBoundingClientRect()
     const p = panel.getBoundingClientRect()
-    // уже видна целиком — не дёргаем панель
+    // already fully visible: don't jerk the panel
     if (r.top >= p.top && r.bottom <= p.bottom) return
     panel.scrollTop += r.top - p.top - (p.height - r.height) / 2
   }
@@ -417,7 +437,7 @@ export class PdfReader {
     this.revealThumb()
   }
 
-  /** Заглушки нужного размера для всех страниц; содержимое рисуется лениво. */
+  /** Correctly sized placeholders for all pages; the content is drawn lazily. */
   private async buildThumbs(doc: PDFDocumentProxy) {
     const first = (await doc.getPage(1)).getViewport({ scale: 1 })
     const frag = document.createDocumentFragment()
@@ -425,7 +445,7 @@ export class PdfReader {
       const item = document.createElement('button')
       item.className = 'thumb'
       item.dataset.page = String(n)
-      item.title = `Страница ${n}`
+      item.title = t('pdf.pageN', { n })
       const img = document.createElement('div')
       img.className = 'thumb-img'
       img.style.aspectRatio = `${first.width} / ${first.height}`
@@ -471,10 +491,10 @@ export class PdfReader {
         page.cleanup()
       }
     } catch {
-      // документ закрыт во время отрисовки: просто прекращаем
+      // the document was closed while drawing: just stop
     } finally {
       this.thumbBusy = false
-      // за время отрисовки могли прийти новые страницы или новый документ
+      // new pages or a new document may have arrived while drawing
       if (this.thumbQueue.length && this.doc) void this.drainThumbs()
     }
   }
@@ -484,7 +504,7 @@ export class PdfReader {
     this.hasOutline = !!outline?.length
     this.ui.outline.textContent = ''
     if (!outline?.length) {
-      this.ui.outline.textContent = 'В документе нет оглавления'
+      this.ui.outline.textContent = t('pdf.noOutline')
       return
     }
     const build = (items: OutlineItem[]) => {
@@ -511,7 +531,7 @@ export class PdfReader {
   }
 }
 
-/** Склеить прямоугольники выделения одной строки: текстовый слой pdf.js даёт их по кусочку на слово. */
+/** Merge the selection rectangles of one line: the pdf.js text layer gives one per word. */
 function mergeRects(rects: PdfRect[]): PdfRect[] {
   const sorted = [...rects].sort((a, b) => a.page - b.page || a.y - b.y || a.x - b.x)
   const out: PdfRect[] = []

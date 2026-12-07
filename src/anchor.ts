@@ -1,18 +1,18 @@
-// Привязка заметок к тексту markdown. Фрагмент хранится цитатой с контекстом,
-// а ищется по «плоскому» тексту без разметки, поэтому одна и та же цитата
-// находится и в исходнике (**жирный** текст), и в превью (жирный текст).
+// Anchoring notes to markdown text. A passage is stored as a quote with context
+// and searched for in "flat" text without markup, so the same quote is found
+// both in the source (**bold** text) and in the preview (bold text).
 import type { MdAnchor } from './notes'
 
 const MARKUP = new Set(['*', '_', '~', '`', '[', ']'])
-// маркеры блоков в начале строки: заголовки, цитаты, пункты списков и задач
+// block markers at the start of a line: headings, quotes, list and task items
 const BLOCK_MARK = /^[ \t]{0,3}(?:#{1,6}[ \t]+|(?:>[ \t]?)+|(?:[-+*]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/
 
 export interface Plain {
   text: string
-  map: number[] // map[i] — индекс i-го символа text в исходной строке
+  map: number[] // map[i] is the index of the i-th character of text in the original string
 }
 
-/** Текст без markdown-разметки со схлопнутыми пробелами и картой позиций. */
+/** Text without markdown markup, with collapsed whitespace and a position map. */
 export function plain(src: string): Plain {
   const out: string[] = []
   const map: number[] = []
@@ -29,7 +29,7 @@ export function plain(src: string): Plain {
     }
     const c = src[i]
     if (c === ']' && src[i + 1] === '(') {
-      // [текст](адрес) → текст
+      // [text](url) → text
       const close = src.indexOf(')', i + 2)
       if (close !== -1 && close - i < 2048) {
         i = close + 1
@@ -61,8 +61,8 @@ export function plain(src: string): Plain {
 const key = (s: string) => plain(s).text.trim()
 
 /**
- * Лучшее вхождение цитаты: совпадение контекста до и после важнее,
- * при равенстве выигрывает ближайшее к строке-подсказке.
+ * The best occurrence of a quote: matching context before and after matters most,
+ * and on a tie the one closest to the hint line wins.
  */
 function findQuote(hay: string, a: MdAnchor, lineOf: (i: number) => number): { start: number; end: number } | null {
   const q = key(a.quote)
@@ -95,7 +95,7 @@ function lastLE(arr: number[], v: number): number {
   return lo
 }
 
-/** Найти фрагменты в исходнике. null — цитата не найдена (текст изменили). */
+/** Find passages in the source. null means the quote was not found (the text changed). */
 export function resolveInSource(src: string, anchors: MdAnchor[]): ({ from: number; to: number } | null)[] {
   if (!anchors.length) return []
   const p = plain(src)
@@ -108,7 +108,7 @@ export function resolveInSource(src: string, anchors: MdAnchor[]): ({ from: numb
   })
 }
 
-/** Текст превью с привязкой к текстовым узлам: по нему ищутся диапазоны для подсветки. */
+/** Preview text mapped to text nodes: used to find ranges for highlighting. */
 export function previewIndex(root: HTMLElement) {
   const nodes: Text[] = []
   const starts: number[] = []
@@ -146,7 +146,7 @@ export function previewIndex(root: HTMLElement) {
   }
 }
 
-/** Привязка для выделения в превью. */
+/** Anchor for a selection in the preview. */
 export function previewSelection(root: HTMLElement): { anchor: MdAnchor; rect: DOMRect } | null {
   const sel = getSelection()
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null
@@ -176,7 +176,7 @@ export function previewSelection(root: HTMLElement): { anchor: MdAnchor; rect: D
   }
 }
 
-/** Точка документа под курсором мыши (для клика по подсветке). */
+/** The document point under the mouse cursor (for clicks on highlights). */
 export function caretAt(x: number, y: number): { node: Node; offset: number } | null {
   const d = document as Document & { caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null }
   const p = d.caretPositionFromPoint?.(x, y)

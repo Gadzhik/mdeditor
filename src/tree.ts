@@ -1,4 +1,5 @@
-// Боковая панель: дерево markdown- и PDF-файлов из открытой папки.
+// Sidebar: a tree of the markdown and PDF files in the open folder.
+import { t } from './i18n'
 
 export interface TreeNode {
   name: string
@@ -50,13 +51,13 @@ export class FileTree {
 
   async load(root: FileSystemDirectoryHandle) {
     this.root = root
-    this.el.textContent = 'Сканирую…'
+    this.el.textContent = t('tree.scanning')
     const tree = await scan(root, '', 0)
     this.items.clear()
     this.nodes.clear()
     this.el.textContent = ''
     if (!tree.length) {
-      this.el.textContent = 'Markdown- и PDF-файлов не найдено'
+      this.el.textContent = t('tree.empty')
       return
     }
     this.el.appendChild(this.renderList(tree))
@@ -95,7 +96,7 @@ export class FileTree {
     const el = path ? this.items.get(path) : null
     if (!el) return
     el.classList.add('active')
-    // раскрыть родительские папки
+    // expand the parent folders
     for (let p = el.parentElement; p && p !== this.el; p = p.parentElement) {
       if (p instanceof HTMLDetailsElement) p.open = true
     }
@@ -119,7 +120,7 @@ export class FileTree {
   }
 }
 
-/** Нормализует путь относительно директории файла: 'docs/a.md' + '../img/x.png' → 'img/x.png'. */
+/** Normalises a path relative to the file's directory: 'docs/a.md' + '../img/x.png' → 'img/x.png'. */
 export function resolvePath(fromFile: string, rel: string): string | null {
   const clean = decodeURIComponent(rel.split(/[?#]/)[0])
   const parts = fromFile.split('/').slice(0, -1)

@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# MD Editor: запуск одной командой.
+# MD Editor: one command to start it.
 #
-#   ./mdeditor            собрать (если нужно), запустить сервер и открыть окно редактора
-#   ./mdeditor serve      только запустить сервер и вывести адрес (открыть в любом браузере)
-#   ./mdeditor stop       остановить фоновый сервер
-#   ./mdeditor status     показать, запущен ли сервер
-#   ./mdeditor install    добавить ярлык в меню приложений (и команду mdeditor в ~/.local/bin)
-#   ./mdeditor uninstall  убрать ярлык и команду
-#   ./mdeditor default    открывать .md и .pdf в MD Editor по умолчанию (нужно установленное приложение)
-#   ./mdeditor undefault  вернуть прежние программы для .md и .pdf
+#   ./mdeditor            build (if needed), start the server and open the editor window
+#   ./mdeditor serve      only start the server and print its address (open it in any browser)
+#   ./mdeditor stop       stop the background server
+#   ./mdeditor status     show whether the server is running
+#   ./mdeditor install    add a shortcut to the applications menu (and an mdeditor command in ~/.local/bin)
+#   ./mdeditor uninstall  remove the shortcut and the command
+#   ./mdeditor default    open .md and .pdf in MD Editor by default (needs the installed app)
+#   ./mdeditor undefault  restore the previous apps for .md and .pdf
 #
-# Порт можно сменить переменной MDEDITOR_PORT (по умолчанию 4317).
+# The port can be changed with MDEDITOR_PORT (default 4317).
 
 set -euo pipefail
 
@@ -31,46 +31,46 @@ MIME_TYPES=(text/markdown text/x-markdown application/pdf)
 die() { echo "mdeditor: $*" >&2; notify "$*"; exit 1; }
 notify() { command -v notify-send >/dev/null && notify-send -a "MD Editor" "MD Editor" "$1" || true; }
 
-# запуск в отдельной сессии: процесс не завершится вместе со скриптом и терминалом
+# run in a separate session so the process outlives the script and the terminal
 detach() { setsid -f "$@" >/dev/null 2>&1 </dev/null; }
 
 server_up() { curl -fs --max-time 1 "$URL" 2>/dev/null | grep -q '<title>MD Editor'; }
 
 ensure_built() {
-  command -v node >/dev/null || die "не найден Node.js (нужна версия 20+)"
+  command -v node >/dev/null || die "Node.js not found (version 20+ is required)"
   cd "$APP_DIR"
   if [[ ! -d node_modules ]]; then
-    echo "Устанавливаю зависимости…"
+    echo "Installing dependencies…"
     npm install --no-fund --no-audit
   fi
-  # пересобираем, только если исходники новее сборки
+  # rebuild only if the sources are newer than the build
   if [[ ! -f dist/index.html ]] || [[ -n "$(find src public index.html vite.config.ts package.json -newer dist/index.html -print -quit)" ]]; then
-    echo "Собираю…"
-    npm run build --silent >/dev/null || die "сборка не удалась, запустите 'npm run build' в $APP_DIR"
+    echo "Building…"
+    npm run build --silent >/dev/null || die "build failed, run 'npm run build' in $APP_DIR"
   fi
 }
 
 start_server() {
   server_up && return 0
   if curl -fs --max-time 1 "$URL" >/dev/null 2>&1; then
-    die "порт $PORT занят другим приложением; задайте другой: MDEDITOR_PORT=4318 $0"
+    die "port $PORT is used by another application; pick another one: MDEDITOR_PORT=4318 $0"
   fi
   mkdir -p "$RUN_DIR"
   cd "$APP_DIR"
   setsid -f node_modules/.bin/vite preview --port "$PORT" --strictPort --host 127.0.0.1 >"$LOG_FILE" 2>&1 </dev/null
   for _ in $(seq 50); do
     if server_up; then
-      # setsid -f не возвращает PID, поэтому находим процесс по порту
+      # setsid -f does not return the PID, so find the process by its port
       pgrep -f "vite preview --port $PORT " | head -n 1 >"$PID_FILE"
       return 0
     fi
     sleep 0.1
   done
-  die "сервер не запустился, см. $LOG_FILE"
+  die "the server did not start, see $LOG_FILE"
 }
 
-# .desktop-файл, который Chromium создаёт при установке MD Editor как приложения.
-# Функции, чей вывод берётся через $(…), всегда возвращают 0: иначе set -e молча завершит скрипт.
+# The .desktop file Chromium creates when MD Editor is installed as an app.
+# Functions whose output is captured with $(…) always return 0, otherwise set -e silently ends the script.
 pwa_desktop() {
   local f
   for f in "$DATA_HOME"/applications/*.desktop; do
@@ -94,7 +94,7 @@ chromium_bin() {
 }
 
 open_window() {
-  # установленное приложение — его окно; иначе отдельное окно Chromium без вкладок
+  # the installed app gets its own window; otherwise a separate Chromium window without tabs
   local pwa; pwa=$(pwa_desktop)
   if [[ -n "$pwa" ]] && command -v gio >/dev/null; then
     detach gio launch "$pwa"
@@ -112,10 +112,10 @@ open_window() {
 stop_server() {
   if [[ -f "$PID_FILE" ]] && kill "$(cat "$PID_FILE")" 2>/dev/null; then
     rm -f "$PID_FILE"
-    echo "Сервер остановлен"
+    echo "Server stopped"
   else
     rm -f "$PID_FILE"
-    echo "Сервер не запущен"
+    echo "Server is not running"
   fi
 }
 
@@ -128,7 +128,7 @@ SVG
 [Desktop Entry]
 Type=Application
 Name=MD Editor
-Comment=Markdown-редактор и ридер
+Comment=Markdown editor and reader
 Exec="$APP_DIR/mdeditor"
 Icon=$ICON_FILE
 Terminal=false
@@ -137,31 +137,31 @@ Keywords=markdown;md;editor;notes;
 EOF
   ln -sf "$APP_DIR/mdeditor" "$BIN_LINK"
   command -v update-desktop-database >/dev/null && update-desktop-database "$(dirname "$DESKTOP_FILE")" 2>/dev/null || true
-  echo "Ярлык: $DESKTOP_FILE"
-  echo "Команда: $BIN_LINK"
-  [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || echo "Внимание: ~/.local/bin нет в PATH"
+  echo "Shortcut: $DESKTOP_FILE"
+  echo "Command: $BIN_LINK"
+  [[ ":$PATH:" == *":$HOME/.local/bin:"* ]] || echo "Warning: ~/.local/bin is not in PATH"
 }
 
 set_default() {
   local pwa; pwa=$(pwa_desktop)
   if [[ -z "$pwa" ]]; then
     local b; b=$(chromium_bin)
-    [[ -n "$b" ]] || die "нужен браузер на Chromium (Chromium, Chrome, Brave, Edge)"
+    [[ -n "$b" ]] || die "a Chromium-based browser is required (Chromium, Chrome, Brave, Edge)"
     ensure_built; start_server
-    # установка доступна в обычном окне браузера, а не в окне --app
+    # installing is available in a normal browser window, not in an --app window
     detach "$b" --new-window "$URL"
-    notify "Нажмите «Установить» на панели редактора в открывшемся окне, затем снова выполните ./mdeditor default"
-    echo "Сначала установите MD Editor как приложение. В открывшемся окне браузера"
-    echo "нажмите кнопку «Установить» на панели редактора (или значок установки"
-    echo "в адресной строке), а затем снова выполните:"
+    notify "Click Install on the editor toolbar in the window that opened, then run ./mdeditor default again"
+    echo "First install MD Editor as an app. In the browser window that opened,"
+    echo "click the Install button on the editor toolbar (or the install icon"
+    echo "in the address bar), then run again:"
     echo
     echo "  $0 default"
     exit 1
   fi
   local name; name=$(basename "$pwa")
   mkdir -p "$CONFIG_DIR"
-  # запоминаем прежние программы один раз, чтобы undefault вернул именно их.
-  # Chromium при установке может сам назначить приложение — такое значение «прежним» не считаем.
+  # remember the previous apps once, so that undefault restores exactly those.
+  # Chromium may assign the app itself on install; such a value does not count as "previous".
   if [[ ! -f "$PREV_DEFAULTS" ]]; then
     local t cur
     for t in "${MIME_TYPES[@]}"; do
@@ -172,20 +172,20 @@ set_default() {
   fi
   xdg-mime default "$name" "${MIME_TYPES[@]}"
   for t in "${MIME_TYPES[@]}"; do
-    [[ "$(xdg-mime query default "$t")" == "$name" ]] || die "не удалось назначить $name для $t"
+    [[ "$(xdg-mime query default "$t")" == "$name" ]] || die "could not set $name for $t"
   done
-  echo "Готово: .md и .pdf теперь открываются в MD Editor ($name)."
-  echo "Вернуть прежние программы: $0 undefault"
+  echo "Done: .md and .pdf files now open in MD Editor ($name)."
+  echo "To restore the previous apps: $0 undefault"
 }
 
 restore_default() {
-  [[ -f "$PREV_DEFAULTS" ]] || { echo "Нечего возвращать: $0 default не выполнялся"; return; }
+  [[ -f "$PREV_DEFAULTS" ]] || { echo "Nothing to restore: $0 default has not been run"; return; }
   while IFS='=' read -r t app; do
     if [[ -n "$app" ]]; then
       xdg-mime default "$app" "$t"
       echo "$t → $app"
     else
-      echo "$t: прежняя программа неизвестна, выберите её в «Открыть с помощью» файлового менеджера"
+      echo "$t: the previous app is unknown, choose it via \"Open with\" in the file manager"
     fi
   done <"$PREV_DEFAULTS"
   rm -f "$PREV_DEFAULTS"
@@ -193,18 +193,18 @@ restore_default() {
 
 uninstall_shortcut() {
   rm -f "$DESKTOP_FILE" "$ICON_FILE" "$BIN_LINK"
-  echo "Ярлык и команда удалены"
+  echo "Shortcut and command removed"
 }
 
 case "${1:-}" in
   "" | open) ensure_built; start_server; open_window ;;
   serve) ensure_built; start_server; echo "$URL" ;;
   stop) stop_server ;;
-  status) server_up && echo "Запущен: $URL" || echo "Не запущен" ;;
+  status) server_up && echo "Running: $URL" || echo "Not running" ;;
   install) ensure_built; install_shortcut ;;
   uninstall) uninstall_shortcut ;;
   default) set_default ;;
   undefault) restore_default ;;
   -h | --help | help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' ;;
-  *) die "неизвестная команда '$1', см. $0 --help" ;;
+  *) die "unknown command '$1', see $0 --help" ;;
 esac

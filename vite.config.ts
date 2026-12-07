@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 const PDFJS = fileURLToPath(new URL('./node_modules/pdfjs-dist', import.meta.url))
 const PDFJS_DIRS = ['cmaps', 'standard_fonts', 'wasm', 'iccs']
 
-/** Ресурсы pdf.js (cmaps для CJK, стандартные шрифты, wasm-декодеры) по адресу /pdfjs/. */
+/** pdf.js resources (cmaps for CJK, standard fonts, wasm decoders) served at /pdfjs/. */
 function pdfjsAssets(): Plugin {
   return {
     name: 'pdfjs-assets',
@@ -36,9 +36,9 @@ function pdfjsAssets(): Plugin {
 }
 
 /**
- * Service worker для работы без сервера: установленное приложение открывается
- * из кэша, даже когда локальный сервер не запущен. Список файлов и версия
- * подставляются при сборке, поэтому каждая сборка обновляет кэш.
+ * Service worker for working without a server: the installed app opens
+ * from the cache even when the local server is not running. The file list and version
+ * are filled in at build time, so every build refreshes the cache.
  */
 function serviceWorker(): Plugin {
   return {
@@ -48,7 +48,7 @@ function serviceWorker(): Plugin {
     generateBundle(_, bundle) {
       const publicFiles = readdirSync(fileURLToPath(new URL('./public', import.meta.url)))
       const files = [...Object.keys(bundle), ...publicFiles].filter((f) => !f.startsWith('pdfjs/') && !f.endsWith('.map') && f !== 'index.html')
-      // версия по содержимому: меняется при любой правке, даже если имена файлов те же
+      // content-based version: changes with any edit, even if the file names stay the same
       const hash = createHash('sha256')
       for (const f of files.sort()) {
         const item = bundle[f]
@@ -67,7 +67,7 @@ function serviceWorker(): Plugin {
 
 export default defineConfig({
   build: { target: 'es2022' },
-  // es-формат нужен, чтобы языки подсветки в воркере грузились отдельными чанками
+  // the es format is needed so that highlighting languages in the worker load as separate chunks
   worker: { format: 'es' },
   plugins: [pdfjsAssets(), serviceWorker()],
 })

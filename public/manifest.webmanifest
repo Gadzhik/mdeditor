@@ -1,7 +1,7 @@
 {
   "name": "MD Editor",
   "short_name": "MD Editor",
-  "description": "Markdown-редактор и читалка PDF",
+  "description": "Markdown editor and PDF reader",
   "id": "/",
   "start_url": "/",
   "scope": "/",

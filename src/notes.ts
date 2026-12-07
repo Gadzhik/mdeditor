@@ -1,9 +1,10 @@
-// Заметки к фрагментам текста: модель, хранение (файл рядом с документом или браузер) и интерфейс.
+// Notes on passages of text: model, storage (a file next to the document or the browser) and UI.
 import { kvDel, kvGet, kvSet } from './storage'
 import { ensurePermission } from './files'
 import { plain } from './anchor'
+import { fmtDate, plural, t } from './i18n'
 
-/** Прямоугольник на странице PDF в долях её ширины и высоты (не зависит от масштаба). */
+/** A rectangle on a PDF page as fractions of its width and height (independent of zoom). */
 export interface PdfRect {
   page: number
   x: number
@@ -14,7 +15,7 @@ export interface PdfRect {
 
 export interface MdAnchor {
   kind: 'md'
-  line: number // строка исходника (с 0), подсказка при поиске
+  line: number // source line (0-based), a hint for the search
   quote: string
   prefix: string
   suffix: string
@@ -37,12 +38,12 @@ export interface Note {
   updated: string
 }
 
-// --- Хранение ------------------------------------------------------------------
+// --- Storage ------------------------------------------------------------------
 
 export interface NotesTarget {
-  dir: FileSystemDirectoryHandle | null // папка документа, если она доступна
+  dir: FileSystemDirectoryHandle | null // the document's folder, if available
   fileName: string
-  fallbackKey: string // ключ в IndexedDB, когда писать рядом с файлом нельзя
+  fallbackKey: string // IndexedDB key used when we cannot write next to the file
 }
 
 interface NotesFile {
@@ -66,7 +67,7 @@ async function readSidecar(t: NotesTarget): Promise<NotesFile | null> {
   }
 }
 
-/** Берём более свежую версию: файл рядом или запасную копию в браузере. */
+/** Take the newer version: the file next to the document or the fallback copy in the browser. */
 export async function loadNotes(t: NotesTarget): Promise<Note[]> {
   const [file, local] = await Promise.all([readSidecar(t), kvGet<{ savedAt: string; notes: Note[] }>(t.fallbackKey)])
   if (file && local) return file.savedAt >= local.savedAt ? file.notes : local.notes
@@ -74,8 +75,8 @@ export async function loadNotes(t: NotesTarget): Promise<Note[]> {
 }
 
 /**
- * interactive=false — сохранение без жеста пользователя: диалог разрешения
- * показать нельзя, поэтому без доступа к папке ничего не пишем.
+ * interactive=false: saving without a user gesture, so no permission prompt
+ * can be shown; without folder access nothing is written.
  */
 export async function saveNotes(t: NotesTarget, notes: Note[], interactive: boolean): Promise<'file' | 'browser' | 'skipped'> {
   const savedAt = new Date().toISOString()
@@ -95,7 +96,7 @@ export async function saveNotes(t: NotesTarget, notes: Note[], interactive: bool
         await kvDel(t.fallbackKey)
         return 'file'
       } catch {
-        // упадём в запасной вариант ниже
+        // fall through to the fallback below
       }
     } else if (!interactive) return 'skipped'
   }
@@ -104,26 +105,23 @@ export async function saveNotes(t: NotesTarget, notes: Note[], interactive: bool
   return 'browser'
 }
 
-// --- Интерфейс -----------------------------------------------------------------
+// --- UI -----------------------------------------------------------------------
 
 export interface NotesHooks {
   reveal(note: Note): void
   locate(note: Note): { label: string; order: number }
   isOrphan(note: Note): boolean
-  /** Список изменён пользователем: сохранить и перерисовать подсветку. */
+  /** The user changed the list: save it and redraw the highlights. */
   changed(notes: Note[]): void
 }
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 
-/** Цитата для показа: у markdown без разметки (в привязке хранится кусок исходника). */
+/** The quote to display: markup is stripped for markdown (the anchor stores a piece of the source). */
 const shownQuote = (a: Anchor) => (a.kind === 'md' ? plain(a.quote).text.trim() : a.quote)
 
-/** Экранировать то, что markdown понял бы как разметку (цитаты из PDF бывают с * и _). */
+/** Escape what markdown would treat as markup (quotes from PDFs may contain * and _). */
 const escapeMd = (s: string) => s.replace(/([\\`*_[\]<>|~])/g, '\\$1').replace(/^(\s*)([#+-]|\d+\.)(\s)/gm, '$1\\$2$3')
-
-const fmtDate = (iso: string) =>
-  new Date(iso).toLocaleString('ru', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 export class NotesUI {
   notes: Note[] = []
@@ -135,7 +133,7 @@ export class NotesUI {
   private popQuote = $('note-pop-quote')
   private popText = $<HTMLTextAreaElement>('note-pop-text')
   private popDel = $('note-pop-del')
-  // открытая в редакторе заметка: существующая (id) или новая (anchor)
+  // the note open in the editor: an existing one (id) or a new one (anchor)
   private editing: { id: string | null; anchor: Anchor | null; original: string } | null = null
 
   constructor(private hooks: NotesHooks) {
@@ -162,9 +160,9 @@ export class NotesUI {
         this.close()
       }
     })
-    // клик мимо закрывает редактор, только если ничего не написано
+    // clicking outside closes the editor only if nothing was typed
     document.addEventListener('pointerdown', (e) => {
-      // нажатие на «＋ Заметка» само открывает редактор и доходит сюда же
+      // pressing «＋ Note» opens the editor itself and also reaches this handler
       if (!this.editing || this.pop.contains(e.target as Node) || (e.target as Element).closest?.('#note-add')) return
       if (this.popText.value === this.editing.original) this.close()
     })
@@ -185,7 +183,7 @@ export class NotesUI {
     this.count.textContent = this.notes.length ? String(this.notes.length) : ''
     this.list.textContent = ''
     if (!this.notes.length) {
-      this.list.innerHTML = '<p class="notes-empty">Заметок пока нет. Выделите текст и нажмите «＋ Заметка» или <kbd>Alt+N</kbd>.</p>'
+      this.list.innerHTML = `<p class="notes-empty">${t('notes.empty')}</p>`
       return
     }
     const sorted = this.notes.map((n) => ({ n, loc: this.hooks.locate(n) })).sort((a, b) => a.loc.order - b.loc.order)
@@ -206,13 +204,13 @@ export class NotesUI {
         item.classList.add('orphan')
         const o = document.createElement('span')
         o.className = 'note-orphan'
-        o.textContent = 'фрагмент не найден'
-        o.title = 'Текст, к которому относилась заметка, изменён или удалён'
+        o.textContent = t('notes.orphan')
+        o.title = t('notes.orphan.title')
         meta.append(' · ', o)
       }
       const acts = document.createElement('span')
       acts.className = 'note-acts'
-      acts.innerHTML = '<button data-act="edit">Изменить</button><button data-act="del">Удалить</button>'
+      acts.innerHTML = `<button data-act="edit">${t('note.edit')}</button><button data-act="del">${t('note.delete')}</button>`
       meta.appendChild(acts)
       item.append(quote)
       if (n.text) item.append(text)
@@ -221,25 +219,30 @@ export class NotesUI {
     }
   }
 
-  /** Все заметки документа в Markdown, в том же порядке, что и в панели. */
+  /** All of the document's notes as Markdown, in the same order as in the panel. */
   toMarkdown(docName: string): string {
     const sorted = this.notes.map((n) => ({ n, loc: this.hooks.locate(n) })).sort((a, b) => a.loc.order - b.loc.order)
     const count = sorted.length
-    const word = count % 10 === 1 && count % 100 !== 11 ? 'заметка' : [2, 3, 4].includes(count % 10) && ![12, 13, 14].includes(count % 100) ? 'заметки' : 'заметок'
-    const out = [`# Заметки: ${escapeMd(docName)}`, '', `_${count} ${word}, экспорт ${fmtDate(new Date().toISOString())}_`, '']
+    const word = plural(count, { en: ['note', '', 'notes'], ru: ['заметка', 'заметки', 'заметок'] })
+    const out = [
+      `# ${t('notes.exportHeading', { name: escapeMd(docName) })}`,
+      '',
+      `_${t('notes.exportCount', { count, word, date: fmtDate(new Date().toISOString()) })}_`,
+      '',
+    ]
     for (const { n, loc } of sorted) {
       out.push(`## ${loc.label}`, '')
       const quote = shownQuote(n.anchor).replace(/\s+/g, ' ').trim()
       out.push(`> ${escapeMd(quote)}`, '')
-      if (this.hooks.isOrphan(n)) out.push('_(фрагмент не найден в тексте)_', '')
-      // текст заметки — уже markdown, вставляем как есть
+      if (this.hooks.isOrphan(n)) out.push(t('notes.orphanExport'), '')
+      // the note text is already markdown, insert it as is
       if (n.text) out.push(n.text, '')
       out.push(`<sub>${fmtDate(n.updated)}</sub>`, '')
     }
     return out.join('\n')
   }
 
-  /** Новая заметка к выделенному фрагменту. */
+  /** A new note for the selected passage. */
   create(anchor: Anchor, near: DOMRect) {
     this.open({ id: null, anchor, original: '' }, shownQuote(anchor), '', near)
   }
@@ -260,7 +263,7 @@ export class NotesUI {
     this.popText.value = text
     this.popDel.hidden = !editing.id
     this.pop.hidden = false
-    // под фрагментом, а если места нет — над ним; по горизонтали в пределах окна
+    // below the passage, or above it if there is no room; horizontally within the window
     const w = this.pop.offsetWidth
     const h = this.pop.offsetHeight
     const left = Math.min(Math.max(8, near.left), innerWidth - w - 8)
@@ -292,7 +295,7 @@ export class NotesUI {
   }
 
   remove(id: string): boolean {
-    if (!confirm('Удалить заметку?')) return false
+    if (!confirm(t('notes.deleteConfirm'))) return false
     this.notes = this.notes.filter((n) => n.id !== id)
     this.hooks.changed(this.notes)
     return true

@@ -1,4 +1,4 @@
-// Минимальная key-value обёртка над IndexedDB (хранит строки и FileSystemHandle'ы).
+// A minimal key-value wrapper over IndexedDB (stores strings and FileSystemHandles).
 let dbPromise: Promise<IDBDatabase> | null = null
 
 function db(): Promise<IDBDatabase> {

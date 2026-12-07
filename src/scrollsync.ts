@@ -9,7 +9,7 @@ interface Span {
   bottom: number
 }
 
-/** Ленивое чтение геометрии блока: в бинарном поиске трогаем O(log n) элементов, а не все. */
+/** Lazy reading of block geometry: binary search touches O(log n) elements, not all of them. */
 function span(el: Element, base: number): Span {
   const h = el as HTMLElement
   const top = base + h.offsetTop
@@ -17,8 +17,8 @@ function span(el: Element, base: number): Span {
 }
 
 /**
- * Двусторонний синхронный скролл. Связь строк исходника и блоков превью
- * берётся из data-line/data-end, которые проставляет Preview.
+ * Two-way synced scrolling. The mapping between source lines and preview blocks
+ * comes from data-line/data-end, which Preview sets.
  */
 export class ScrollSync {
   private ignoreEditor = false
@@ -32,7 +32,7 @@ export class ScrollSync {
     pane.addEventListener('scroll', () => this.onPreviewScroll(), { passive: true })
   }
 
-  /** Отступ документа CodeMirror от верха scroll-контейнера (padding контента). */
+  /** Offset of the CodeMirror document from the top of the scroll container (content padding). */
   private docOffset(): number {
     const s = this.view.scrollDOM
     return this.view.documentTop - s.getBoundingClientRect().top + s.scrollTop
@@ -56,34 +56,34 @@ export class ScrollSync {
     this.setPane(target)
   }
 
-  /** Строка исходника (дробная, с 0) у верхнего края редактора. */
+  /** Source line (fractional, 0-based) at the top edge of the editor. */
   editorTopLine(): number {
     const h = this.view.scrollDOM.scrollTop - this.docOffset()
     const blk = this.view.lineBlockAtHeight(Math.max(0, h))
     return this.view.state.doc.lineAt(blk.from).number - 1 + clamp01((h - blk.top) / (blk.height || 1))
   }
 
-  /** Строка исходника у верхнего края превью. */
+  /** Source line at the top edge of the preview. */
   previewTopLine(): number {
     return this.yToLine(this.pane.scrollTop)
   }
 
-  /** Прокрутить редактор так, чтобы строка line оказалась у верхнего края. */
+  /** Scroll the editor so that the line is at the top edge. */
   scrollEditorToLine(line: number) {
     if (!this.view.dom.offsetParent) return
     const doc = this.view.state.doc
     const n = Math.min(Math.floor(Math.max(line, 0)) + 1, doc.lines)
     if (Math.floor(this.editorTopLine()) === n - 1) return
-    // CodeMirror сам доизмеряет строки по пути, ручной scrollTop промахивается на оценочных высотах
+    // CodeMirror measures lines along the way itself; a manual scrollTop misses on estimated heights
     this.ignoreEditor = true
     this.view.dispatch({ effects: EditorView.scrollIntoView(doc.line(n).from, { y: 'start', yMargin: 0 }) })
   }
 
   /**
-   * Блоки превью вне экрана имеют оценочную высоту (content-visibility), и после
-   * прокрутки браузер отрисовывает ставшие видимыми блоки с настоящей высотой,
-   * сдвигая раскладку. Довыравниваем, пока не сойдётся. Проверять нужно после
-   * отрисовки кадра (rAF + setTimeout), а не в начале кадра, иначе видна ещё старая раскладка.
+   * Off-screen preview blocks have an estimated height (content-visibility), and after
+   * scrolling the browser renders the newly visible blocks at their real height,
+   * shifting the layout. We keep adjusting until it settles. The check must run after
+   * the frame is painted (rAF + setTimeout), not at its start, or the old layout is still seen.
    */
   scrollPreviewToLine(line: number, tries = 8) {
     if (!this.pane.offsetParent) return
@@ -107,7 +107,7 @@ export class ScrollSync {
   private lineToY(line: number): number {
     const els = this.preview.children
     if (!els.length) return 0
-    // последний блок, начинающийся не позже line
+    // the last block starting no later than line
     let lo = 0, hi = els.length - 1
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1

@@ -1,6 +1,8 @@
+import { t } from './i18n'
+
 type Theme = 'auto' | 'light' | 'dark'
 const order: Theme[] = ['auto', 'light', 'dark']
-const labels: Record<Theme, string> = { auto: '◐ Авто', light: '☀ Светлая', dark: '☾ Тёмная' }
+const labels: Record<Theme, string> = { auto: t('theme.auto'), light: t('theme.light'), dark: t('theme.dark') }
 
 function load(): Theme {
   try {

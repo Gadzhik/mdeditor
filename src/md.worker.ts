@@ -1,5 +1,5 @@
-// Парсинг markdown в отдельном потоке: на больших документах markdown-it
-// тратит сотни миллисекунд, и главный поток не должен этого ждать.
+// Markdown parsing in a separate thread: on large documents markdown-it
+// spends hundreds of milliseconds, and the main thread shouldn't wait for it.
 import MarkdownIt from 'markdown-it'
 import type { Token } from 'markdown-it'
 import taskLists from 'markdown-it-task-lists'
@@ -13,7 +13,7 @@ export interface RenderedBlock {
 export type WorkerRequest = { id: number; text: string }
 export type WorkerResponse = { type: 'render'; id: number; blocks: RenderedBlock[] } | { type: 'lang' }
 
-// --- Подсветка кода: языки грузятся лениво при первой встрече -----------------
+// --- Code highlighting: languages are loaded lazily on first use -------------
 
 type LangModule = { default: Parameters<typeof hljs.registerLanguage>[1] }
 const langLoaders: Record<string, () => Promise<LangModule>> = {
@@ -80,7 +80,7 @@ function highlightCode(code: string, info: string): string {
 
 const md = new MarkdownIt({ html: true, linkify: true, highlight: highlightCode }).use(taskLists)
 
-/** Делит поток токенов на верхнеуровневые блоки (абзац, список, таблица...). */
+/** Splits the token stream into top-level blocks (paragraph, list, table...). */
 function splitBlocks(tokens: Token[]): Token[][] {
   const out: Token[][] = []
   let i = 0

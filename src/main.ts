@@ -1,5 +1,6 @@
 import './styles.css'
 import { createEditor, type NoteRange } from './editor'
+import type { EditorState } from '@codemirror/state'
 import { Preview } from './preview'
 import { ScrollSync } from './scrollsync'
 import { kvDel, kvGet, kvSet, type Draft } from './storage'
@@ -9,8 +10,13 @@ import { FileTree, getFileByPath, resolvePath } from './tree'
 import { initTheme } from './theme'
 import { NotesUI, loadNotes, saveNotes, sidecarName, type Anchor, type MdAnchor, type Note, type NotesTarget, type PdfAnchor } from './notes'
 import { caretAt, previewIndex, previewSelection, resolveInSource } from './anchor'
+import { LANGS, applyStatic, fmtDate, fmtNumber, lang, plural, setLang, t } from './i18n'
+import { recentAdd, recentClear, recentList, recentRemove, type RecentEntry } from './recent'
+import { smoothWheelZoom } from './zoom'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+
+applyStatic()
 
 const app = $('app')
 const sidebar = $('sidebar')
@@ -20,47 +26,48 @@ const previewEl = $('preview')
 const filenameEl = $('filename')
 const statsEl = $('stats')
 
-const WELCOME = `# MD Editor
+const WELCOME = t('welcome')
 
-Быстрый Markdown-редактор прямо в браузере.
+// --- Documents and tabs ---------------------------------------------------------
+// Every open document has a tab: Markdown notes and PDFs, in one row. The editor always
+// holds one note (doc); a PDF is shown on top of it. Each note keeps its own draft
+// (draft:<id> in IndexedDB), position, and, while the app runs, its undo history.
 
-- **Ctrl+O**: открыть файл, **Ctrl+S**: сохранить, **Ctrl+Shift+S**: сохранить как
-- **Alt+1 / Alt+2 / Alt+3**: редактор / split / режим чтения
-- **Ctrl+\\\\**: боковая панель с деревом папки
-- **Ctrl+B / Ctrl+I**: жирный / курсив, **Ctrl+F**: поиск
-- Перетащите \`.md\` или \`.pdf\` файл либо папку в окно, чтобы открыть
-
-Черновик сохраняется автоматически.
-
-\`\`\`ts
-const hello = (name: string) => \`Привет, \${name}!\`
-\`\`\`
-
-| Возможность | Есть |
-|-------------|:----:|
-| GFM-таблицы | ✓ |
-| Списки задач | ✓ |
-
-- [x] Написать редактор
-- [ ] Написать что-нибудь в нём
-`
-
-// --- Состояние документа -------------------------------------------------------
-
-const doc = {
-  name: 'untitled.md',
-  path: null as string | null, // путь внутри открытой папки
-  handle: null as FileSystemFileHandle | null,
-  dirty: false,
+interface MdTab {
+  kind: 'md'
+  id: string
+  name: string
+  path: string | null // path inside the open folder
+  handle: FileSystemFileHandle | null
+  dirty: boolean
+  /** Editor state of an inactive tab: text, selection and undo history. */
+  state?: EditorState
 }
 
-/** Открытый PDF. Markdown-документ при этом остаётся загруженным под ним. */
 interface PdfDoc {
+  kind: 'pdf'
+  id: string
   name: string
   path: string | null
   handle: FileSystemFileHandle | null
+  /** The file itself when there is no handle (fallback open): such a tab lives until a reload. */
+  file?: File
 }
-let pdf: PdfDoc | null = null
+
+type Tab = MdTab | PdfDoc
+
+const newMdTab = (name: string, handle: FileSystemFileHandle | null = null, path: string | null = null): MdTab => ({
+  kind: 'md',
+  id: crypto.randomUUID(),
+  name,
+  path,
+  handle,
+  dirty: false,
+})
+
+const tabs: Tab[] = []
+let doc: MdTab = newMdTab('untitled.md') // the note in the editor; replaced in init()
+let pdf: PdfDoc | null = null // the PDF tab shown now; null: the note is shown
 
 const editor = createEditor(editorPane, onChange, () => {
   sync.onEditorScroll()
@@ -74,14 +81,194 @@ const tree = new FileTree($('tree'), (handle, path) => void openFromTree(handle,
 function updateTitle() {
   if (pdf) {
     filenameEl.textContent = pdf.path ?? pdf.name
-    filenameEl.title = 'PDF, только чтение'
+    filenameEl.title = t('pdf.readOnly')
     document.title = `${pdf.name} — MD Editor`
-    return
+    return renderTabs()
   }
   const dot = doc.dirty ? '● ' : ''
   filenameEl.textContent = dot + (doc.path ?? doc.name)
-  filenameEl.title = doc.handle ? 'Связан с файлом на диске' : 'Не сохранён на диск'
+  filenameEl.title = doc.handle ? t('title.linked') : t('title.unsaved')
   document.title = `${dot}${doc.name} — MD Editor`
+  renderTabs()
+}
+
+const tabsEl = $('tabs')
+
+function renderTabs() {
+  tabsEl.hidden = tabs.length < 2
+  if (tabsEl.hidden) return
+  tabsEl.textContent = ''
+  for (const tab of tabs) {
+    const el = document.createElement('div')
+    el.className = 'tab'
+    el.dataset.kind = tab.kind
+    el.classList.toggle('on', tab.kind === 'pdf' ? tab === pdf : tab === doc && !pdf)
+    el.title = tab.path ?? tab.name
+    const name = document.createElement('span')
+    name.className = 'tab-name'
+    name.textContent = (tab.kind === 'md' && tab.dirty ? '● ' : '') + tab.name
+    const close = document.createElement('button')
+    close.className = 'tab-close'
+    close.textContent = '✕'
+    close.title = t('tabs.close')
+    close.onclick = (e) => {
+      e.stopPropagation()
+      void closeTab(tab)
+    }
+    el.append(name, close)
+    el.onclick = () => void showTab(tab)
+    // middle click closes, as in a browser
+    el.onauxclick = (e) => {
+      if (e.button === 1) void closeTab(tab)
+    }
+    el.onmousedown = (e) => {
+      if (e.button === 1) e.preventDefault() // no autoscroll
+    }
+    tabsEl.appendChild(el)
+  }
+  tabsEl.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+/** The tab list survives a reload; PDFs without a handle can't be reopened, so they don't. */
+function persistTabs() {
+  void kvSet(
+    'tabs',
+    tabs.filter((tab) => tab.kind === 'md' || tab.handle).map(({ kind, id, name, path, handle }) => ({ kind, id, name, path, handle })),
+  )
+  void kvSet('activeMd', doc.id)
+}
+
+/** A new tab goes right after the active one, as in a browser. */
+function insertTab(tab: Tab) {
+  const active = pdf ?? doc
+  const i = tabs.indexOf(active)
+  tabs.splice(i < 0 ? tabs.length : i + 1, 0, tab)
+  persistTabs()
+}
+
+async function findTab(kind: Tab['kind'], handle: FileSystemFileHandle | null, file?: File): Promise<Tab | null> {
+  for (const tab of tabs) {
+    if (tab.kind !== kind) continue
+    if (handle && tab.handle) {
+      try {
+        if (await tab.handle.isSameEntry(handle)) return tab
+      } catch {}
+    } else if (!handle && tab.kind === 'pdf' && file && tab.file === file) return tab
+  }
+  return null
+}
+
+/**
+ * Text of an inactive note: the file on disk if the note has no unsaved changes and the
+ * browser lets us read it (interactive: it may ask), otherwise the saved draft.
+ */
+async function readMdTab(tab: MdTab, interactive: boolean): Promise<{ text: string; cursor: number; dirty: boolean } | null> {
+  const draft = await kvGet<Draft>(`draft:${tab.id}`)
+  if (tab.handle && !draft?.dirty) {
+    try {
+      if (await ensurePermission(tab.handle, 'read', interactive)) {
+        return { text: await (await tab.handle.getFile()).text(), cursor: draft?.cursor ?? 0, dirty: false }
+      }
+    } catch (e) {
+      if ((e as DOMException).name === 'NotFoundError' && !draft) throw e
+    }
+  }
+  return draft ? { text: draft.text, cursor: draft.cursor, dirty: draft.dirty } : null
+}
+
+async function showTab(tab: Tab) {
+  if (tab.kind === 'pdf') return activatePdf(tab)
+  if (tab === doc) return closePdf()
+  try {
+    let content: string | EditorState = ''
+    let cursor = 0
+    if (tab.state) content = tab.state
+    else {
+      const r = await readMdTab(tab, true)
+      if (r) {
+        content = r.text
+        cursor = r.cursor
+        tab.dirty = r.dirty
+      }
+    }
+    closePdf()
+    loadDoc(tab, content, cursor, false)
+  } catch (err) {
+    tabFailed(tab, err as Error)
+  }
+}
+
+function tabFailed(tab: Tab, err: Error) {
+  if ((err as DOMException).name === 'NotFoundError') {
+    toast(t('recent.missing', { name: tab.name }))
+    if (tab.handle) void recentRemove(tab.handle)
+    void closeTab(tab, true)
+  } else {
+    toast(t('toast.openFailed', { e: err.message }))
+  }
+}
+
+/** Show a PDF tab; after a restart the click lets the browser ask for permission again. */
+async function activatePdf(tab: PdfDoc) {
+  if (tab === pdf) return
+  try {
+    let file = tab.file
+    if (!file && tab.handle) {
+      if (!(await ensurePermission(tab.handle, 'read'))) return
+      file = await tab.handle.getFile()
+    }
+    if (file) await openPdf(file, tab.handle, tab.path)
+  } catch (err) {
+    tabFailed(tab, err as Error)
+  }
+}
+
+/** force: close without asking about unsaved changes (the file is gone). */
+async function closeTab(tab: Tab, force = false) {
+  const i = tabs.indexOf(tab)
+  if (i < 0) return
+  if (tab.kind === 'md' && tab.dirty && !force && !confirm(t('tabs.closeDirty', { name: tab.name }))) return
+  const wasShown = tab === pdf || (tab === doc && !pdf)
+  tabs.splice(i, 1)
+  if (tab.kind === 'md') void kvDel(`draft:${tab.id}`)
+
+  if (tab === doc) {
+    const shownPdf = pdf
+    // the editor needs a note: the nearest one...
+    let near: MdTab | undefined
+    for (let d = 0; d < tabs.length && !near; d++) {
+      for (const j of [i + d, i - 1 - d]) {
+        const c = tabs[j]
+        if (!near && c?.kind === 'md') near = c
+      }
+    }
+    const nextPdf = shownPdf ?? tabs.slice(i).concat(tabs.slice(0, i).reverse()).find((c): c is PdfDoc => c.kind === 'pdf')
+    closePdf()
+    if (near) {
+      await showTab(near)
+      // the note was hidden under a PDF: keep showing that PDF
+      if (shownPdf) await activatePdf(shownPdf)
+    } else if (nextPdf) {
+      // ...or, when only PDFs are left, an empty note that stays out of the tab row
+      // until something is typed into it
+      loadDoc(newMdTab('untitled.md'), '', 0, false)
+      await activatePdf(nextPdf)
+    } else {
+      // nothing is left open: a fresh empty note
+      const fresh = newMdTab('untitled.md')
+      tabs.push(fresh)
+      loadDoc(fresh, '', 0, false)
+    }
+  } else if (wasShown) {
+    // the neighbour takes its place, as in a browser
+    const next = tabs[i] ?? tabs[i - 1]
+    closePdf()
+    if (next) await showTab(next)
+    // the last PDF is gone and the note under it had no tab: now it gets one
+    else if (!tabs.includes(doc)) tabs.push(doc)
+  }
+  persistTabs()
+  renderTabs()
 }
 
 function toast(msg: string) {
@@ -92,14 +279,14 @@ function toast(msg: string) {
   setTimeout(() => el.remove(), 2500)
 }
 
-// --- Рендер --------------------------------------------------------------------
+// --- Rendering ----------------------------------------------------------------
 
 let mode = 'split'
 let rafPending = false
 let previewStale = true
 
-// не больше одного рендера за кадр; на больших документах воркер сам
-// коалесцирует запросы, пока занят парсингом
+// at most one render per frame; on large documents the worker itself
+// coalesces requests while it is busy parsing
 function scheduleRender() {
   previewStale = true
   if (mode === 'editor' || rafPending) return
@@ -121,47 +308,56 @@ function updateStatsSoon() {
   statsTimer = setTimeout(() => {
     const text = editor.getValue()
     const words = text.match(/\S+/g)?.length ?? 0
-    statsEl.textContent = `${words.toLocaleString('ru')} слов · ${editor.view.state.doc.lines.toLocaleString('ru')} строк`
+    const lines = editor.view.state.doc.lines
+    statsEl.textContent = t('stats', {
+      words: fmtNumber(words),
+      wordsWord: plural(words, { en: ['word', '', 'words'], ru: ['слово', 'слова', 'слов'] }),
+      lines: fmtNumber(lines),
+      linesWord: plural(lines, { en: ['line', '', 'lines'], ru: ['строка', 'строки', 'строк'] }),
+    })
   }, 300)
 }
 
-// --- Черновик ------------------------------------------------------------------
+// --- Draft --------------------------------------------------------------------
 
 let draftTimer = 0
 function saveDraftNow() {
   clearTimeout(draftTimer)
+  if (!tabs.includes(doc)) return // the empty note under the PDFs: nothing to keep
   const draft: Draft = { text: editor.getValue(), name: doc.name, path: doc.path, cursor: editor.cursor(), dirty: doc.dirty, handle: doc.handle }
-  return kvSet('draft', draft)
+  return kvSet(`draft:${doc.id}`, draft)
 }
 function saveDraftSoon() {
   clearTimeout(draftTimer)
   draftTimer = setTimeout(saveDraftNow, 500)
 }
 
-// --- Положение и масштаб заметок ----------------------------------------------
-// Для каждого файла запоминаются строка у верхнего края, курсор и масштаб текста.
+// --- Note position and zoom ---------------------------------------------------
+// For each file we remember the line at the top edge, the cursor and the text zoom.
 
 interface ViewState {
   line: number
   cursor: number
   zoom: number
+  lines?: number // document length when saved, for the "line N of M" in the history
 }
 
-const ZOOMS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2, 2.5, 3]
+const ZOOM_MIN = 0.5
+const ZOOM_MAX = 3
 const zoomBtn = $('btn-zoom')
 let zoom = 1
-let viewKey: string | null = null // ключ состояния текущего документа в IndexedDB
+let viewKey: string | null = null // IndexedDB key of the current document's view state
 let viewSeq = 0
-let viewReady = false // до первой загрузки документа позицию брать неоткуда
-let pendingLine: number | null = null // ждёт отрисовки превью
+let viewReady = false // there is no position to take before the first document loads
+let pendingLine: number | null = null // waits for the preview to render
 let lineBeforePdf = 0
 
-/** Строка исходника у верхнего края видимой панели. */
+/** Source line at the top edge of the visible pane. */
 function topLine() {
   return mode === 'preview' ? sync.previewTopLine() : sync.editorTopLine()
 }
 
-/** Прокрутить видимые панели к строке; если превью ещё рендерится, докрутим в onPreviewRendered. */
+/** Scroll the visible panes to a line; if the preview is still rendering, finish in onPreviewRendered. */
 function restoreLine(line: number) {
   pendingLine = line
   requestAnimationFrame(() => {
@@ -185,7 +381,7 @@ function onPreviewRendered() {
 }
 
 async function viewKeyFor(handle: FileSystemFileHandle | null, path: string | null, name: string): Promise<string> {
-  // getUniqueId (Chromium) узнаёт файл даже после переименования и вне открытой папки
+  // getUniqueId (Chromium) recognises the file even after a rename and outside the open folder
   const h = handle as (FileSystemFileHandle & { getUniqueId?: () => Promise<string> }) | null
   if (h?.getUniqueId) {
     try {
@@ -204,17 +400,18 @@ function saveViewSoon() {
 function saveViewNow() {
   clearTimeout(viewTimer)
   if (!viewKey || pdf || pendingLine !== null) return
-  void kvSet(viewKey, { line: topLine(), cursor: editor.cursor(), zoom } satisfies ViewState)
+  void kvSet(viewKey, { line: topLine(), cursor: editor.cursor(), zoom, lines: editor.view.state.doc.lines } satisfies ViewState)
 }
 
-/** Вернуть сохранённые позицию и масштаб документа, загруженного в редактор. */
-async function restoreView() {
+/** Restore the saved position and zoom of the document loaded into the editor. record: add it to the history. */
+async function restoreView(record: boolean) {
   const seq = ++viewSeq
   viewKey = null
   const key = await viewKeyFor(doc.handle, doc.path, doc.name)
   const state = await kvGet<ViewState>(key)
-  if (seq !== viewSeq) return // пока читали, открыли другой документ
+  if (seq !== viewSeq) return // another document was opened while we were reading
   viewKey = key
+  if (record && doc.handle) void recentAdd({ name: doc.name, kind: 'md', handle: doc.handle, where: doc.path, posKey: key })
   applyZoom(state?.zoom ?? defaultZoom())
   if (state) {
     editor.setCursor(state.cursor)
@@ -224,7 +421,7 @@ async function restoreView() {
 
 function defaultZoom() {
   const z = parseFloat(store.get('mdZoom') ?? '')
-  return z >= ZOOMS[0] && z <= ZOOMS[ZOOMS.length - 1] ? z : 1
+  return z >= ZOOM_MIN && z <= ZOOM_MAX ? z : 1
 }
 
 function applyZoom(z: number) {
@@ -235,21 +432,34 @@ function applyZoom(z: number) {
   editor.view.requestMeasure()
 }
 
-/** Масштаб, выставленный пользователем: держим позицию и запоминаем выбор. */
-function changeZoom(z: number) {
-  const line = viewReady && !pdf ? topLine() : null
+/**
+ * Zoom set by the user: keep the position and remember the choice. anchor is the line to keep
+ * at the top; a wheel gesture passes the line from its start, so the text doesn't drift.
+ */
+function changeZoom(z: number, anchor?: number) {
+  z = Math.round(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, z)) * 100) / 100
+  if (z === zoom) return
+  const line = anchor ?? (viewReady && !pdf ? topLine() : null)
   applyZoom(z)
   if (line !== null) restoreLine(line)
   store.set('mdZoom', String(z))
   saveViewSoon()
 }
 
+/** Keyboard zoom: 5% steps below 100%, 10% above. */
 function stepZoom(dir: 1 | -1) {
-  const next = dir > 0 ? ZOOMS.find((v) => v > zoom + 1e-3) : [...ZOOMS].reverse().find((v) => v < zoom - 1e-3)
-  if (next) changeZoom(next)
+  const step = zoom < 1 || (dir < 0 && zoom <= 1) ? 0.05 : 0.1
+  // snap to the step grid, so that 1.03 goes to 1.1 rather than 1.13
+  const next = dir > 0 ? Math.floor(zoom / step + 1e-6) * step + step : Math.ceil(zoom / step - 1e-6) * step - step
+  changeZoom(next)
 }
 
 function onChange() {
+  // typing into the empty note under the PDFs makes it a real tab
+  if (!tabs.includes(doc)) {
+    tabs.push(doc)
+    persistTabs()
+  }
   if (!doc.dirty) {
     doc.dirty = true
     updateTitle()
@@ -261,7 +471,7 @@ function onChange() {
   updateStatsSoon()
 }
 
-// --- Документы и файлы ---------------------------------------------------------
+// --- Documents and files ------------------------------------------------------
 
 const assetCache = new Map<string, Promise<string | null>>()
 
@@ -282,45 +492,70 @@ function assetResolver(filePath: string) {
   }
 }
 
-function loadDoc(text: string, name: string, handle: FileSystemFileHandle | null, path: string | null, cursor = 0, dirty = false) {
-  saveViewNow() // позиция предыдущего документа
+/**
+ * Put a note tab into the editor: new text, or the saved state of a tab shown before.
+ * record=false: don't add the file to the history (switching tabs, restoring at startup).
+ */
+function loadDoc(tab: MdTab, content: string | EditorState, cursor = 0, record = true) {
+  saveViewNow() // position of the previous document
   flushNotes()
+  // the note being left keeps its text, selection and undo history
+  if (tab !== doc && tabs.includes(doc)) {
+    saveDraftNow()
+    doc.state = editor.getState()
+  }
   pendingLine = null
-  editor.setValue(text, cursor)
-  Object.assign(doc, { name, handle, path, dirty })
-  tree.setActive(path)
-  preview.setAssetResolver(path && tree.root ? assetResolver(path) : null)
+  if (typeof content === 'string') editor.setValue(content, cursor)
+  else editor.setState(content)
+  tab.state = undefined
+  doc = tab
+  tree.setActive(doc.path)
+  preview.setAssetResolver(doc.path && tree.root ? assetResolver(doc.path) : null)
   updateTitle()
   updateStatsSoon()
   previewPane.scrollTop = 0
   scheduleRender()
   saveDraftSoon()
-  void restoreView()
+  void restoreView(record)
   void reloadNotes()
 }
 
-const confirmDiscard = () => !doc.dirty || confirm('Есть несохранённые изменения. Отбросить их?')
-
 async function openFromTree(handle: FileSystemFileHandle, path: string) {
-  if (pdf && path === doc.path) return closePdf() // заметка уже загружена под PDF
+  if (pdf && path === doc.path) return closePdf() // the note is already loaded under the PDF
   if (path === (pdf ? pdf.path : doc.path)) return
   try {
     await openAny(await handle.getFile(), handle, path)
   } catch (e) {
-    toast(`Не удалось открыть: ${(e as Error).message}`)
+    toast(t('toast.openFailed', { e: (e as Error).message }))
   }
 }
 
-/** Единая точка открытия: PDF показывается в читалке, остальное в редакторе. */
+/** Single entry point for opening: PDFs go to the reader, everything else to the editor. */
 async function openAny(file: File, handle: FileSystemFileHandle | null, path: string | null) {
   if (isPdf(file.name)) return openPdf(file, handle, path)
-  if (!confirmDiscard()) return
+  // an already open file switches to its tab; unless it has unsaved changes, it is reread from disk
+  const existing = handle ? ((await findTab('md', handle)) as MdTab | null) : null
+  if (existing?.dirty) return showTab(existing)
   const text = await file.text()
   closePdf()
-  loadDoc(text, file.name, handle, path)
+  if (existing) {
+    existing.path = path
+    return loadDoc(existing, text)
+  }
+  // the welcome page or an empty untitled note is replaced rather than kept in a tab of its own
+  let tab: MdTab
+  if (!doc.handle && !doc.dirty && tabs.includes(doc)) {
+    tab = doc
+    Object.assign(tab, { name: file.name, handle, path })
+    persistTabs()
+  } else {
+    tab = newMdTab(file.name, handle, path)
+    insertTab(tab)
+  }
+  loadDoc(tab, text)
 }
 
-/** Путь файла внутри открытой папки, если он в ней лежит. */
+/** The file's path inside the open folder, if it is in there. */
 async function pathInFolder(handle: FileSystemFileHandle): Promise<string | null> {
   const parts = tree.root ? await tree.root.resolve(handle) : null
   return parts ? parts.join('/') : null
@@ -331,7 +566,7 @@ async function openFileDialog() {
     const f = await openFile()
     if (f) await openAny(f.file, f.handle, f.handle ? await pathInFolder(f.handle) : null)
   } catch (e) {
-    toast(`Не удалось открыть: ${(e as Error).message}`)
+    toast(t('toast.openFailed', { e: (e as Error).message }))
   }
 }
 
@@ -340,7 +575,7 @@ async function save(as = false) {
   const text = editor.getValue()
   try {
     if (!as && doc.handle) {
-      if (!(await writeFile(doc.handle, text))) return toast('Нет доступа на запись')
+      if (!(await writeFile(doc.handle, text))) return toast(t('toast.noWrite'))
     } else {
       const r = await saveFileAs(doc.name, text)
       if (!r) return
@@ -350,21 +585,27 @@ async function save(as = false) {
         doc.path = await pathInFolder(r)
         if (doc.path && !tree.has(doc.path) && tree.root) await tree.load(tree.root)
         tree.setActive(doc.path)
+        persistTabs()
+        // the position now belongs to the new file
+        viewKey = await viewKeyFor(r, doc.path, doc.name)
+        saveViewNow()
+        void recentAdd({ name: doc.name, kind: 'md', handle: r, where: doc.path, posKey: viewKey })
       }
     }
     doc.dirty = false
     updateTitle()
     saveDraftNow()
-    toast('Сохранено')
+    toast(t('toast.saved'))
   } catch (e) {
-    toast(`Ошибка сохранения: ${(e as Error).message}`)
+    toast(t('toast.saveFailed', { e: (e as Error).message }))
   }
 }
 
 function newDoc() {
-  if (!confirmDiscard()) return
+  const tab = newMdTab('untitled.md')
+  insertTab(tab)
   closePdf()
-  loadDoc('', 'untitled.md', null, null)
+  loadDoc(tab, '')
 }
 
 // --- PDF -----------------------------------------------------------------------
@@ -373,7 +614,7 @@ const pdfPane = $('pdf-pane')
 const pdfSide = $('pdf-side')
 let readerPromise: Promise<PdfReader> | null = null
 
-/** pdf.js (~1 МБ) загружается только при первом открытии PDF. */
+/** pdf.js (~1 MB) is loaded only when a PDF is opened for the first time. */
 function getReader() {
   readerPromise ??= import('./pdf').then(({ PdfReader }) => {
     const r = new PdfReader({
@@ -415,9 +656,17 @@ async function openPdf(file: File, handle: FileSystemFileHandle | null, path: st
   if (!pdf) {
     saveViewNow()
     flushNotes()
-    lineBeforePdf = topLine() // скрытые панели теряют прокрутку
+    lineBeforePdf = topLine() // hidden panes lose their scroll position
   }
-  const me: PdfDoc = { name: file.name, path, handle }
+  // an already open file switches to its tab instead of opening a second one
+  let me = (await findTab('pdf', handle, file)) as PdfDoc | null
+  const isNew = !me
+  if (me) me.path = path
+  else {
+    me = { kind: 'pdf', id: crypto.randomUUID(), name: file.name, path, handle, file: handle ? undefined : file }
+    insertTab(me)
+  }
+  if (pdf === me) return
   pdf = me
   setKind('pdf')
   tree.setActive(path)
@@ -427,23 +676,32 @@ async function openPdf(file: File, handle: FileSystemFileHandle | null, path: st
     const reader = await getReader()
     await reader.open(await file.arrayBuffer())
     if (pdf !== me) return
-    // вкладка «Оглавление» есть смысл открывать, только если оно в файле есть
+    // the Outline tab is only worth opening if the file has one
     const tab = store.get('pdfTab') ?? (reader.hasOutline ? 'outline' : 'thumbs')
     setPdfTab(tab === 'outline' && !reader.hasOutline ? 'thumbs' : tab)
     showSide(store.get('pdfSide') !== '0')
-    // без handle (fallback-открытие) PDF после перезагрузки не вернуть
-    if (handle) kvSet('lastPdf', me)
+    // without a handle (fallback open) the PDF cannot be reopened after a reload
+    if (handle) {
+      kvSet('lastPdf', { name: me.name, path: me.path, handle })
+      void recentAdd({ name: file.name, kind: 'pdf', handle, where: path, posKey: reader.positionKey })
+    }
     else kvDel('lastPdf')
     void reloadNotes()
   } catch (e) {
     if (pdf !== me) return
     closePdf()
-    toast(`Не удалось открыть PDF: ${(e as Error).message}`)
+    if (isNew) {
+      tabs.splice(tabs.indexOf(me), 1)
+      persistTabs()
+      renderTabs()
+    }
+    toast(t('toast.pdfFailed', { e: (e as Error).message }))
   } finally {
     if (pdf === me) $('pdf-loading').hidden = true
   }
 }
 
+/** Hide the PDF and show the note; the PDF stays open in its tab. */
 function closePdf() {
   if (!pdf) return
   pdf = null
@@ -458,7 +716,7 @@ function closePdf() {
   void reloadNotes()
 }
 
-$('pdf-close').onclick = closePdf
+$('pdf-close').onclick = () => pdf && closeTab(pdf)
 $('pdf-zoom-in').onclick = () => getReader().then((r) => r.zoomIn())
 $('pdf-zoom-out').onclick = () => getReader().then((r) => r.zoomOut())
 $('pdf-find-next').onclick = () => getReader().then((r) => r.search(false, true))
@@ -479,13 +737,13 @@ $('pdf-invert').onclick = () => {
   store.set('pdfInvert', on ? '1' : '0')
 }
 
-// --- Заметки к тексту ----------------------------------------------------------
-// Хранятся в <файл>.notes.json рядом с документом (если открыта папка), иначе в браузере.
+// --- Notes on text ------------------------------------------------------------
+// Stored in <file>.notes.json next to the document (if a folder is open), otherwise in the browser.
 
 let readerInstance: PdfReader | null = null
 let notesTarget: NotesTarget | null = null
 let notesSeq = 0
-const orphans = new Set<string>() // заметки, чей фрагмент не найден в тексте
+const orphans = new Set<string>() // notes whose passage is not found in the text
 const previewNoteRanges = new Map<string, Range>()
 const supportsHighlights = typeof Highlight !== 'undefined' && 'highlights' in CSS
 const isMdNote = (n: Note): n is Note & { anchor: MdAnchor } => n.anchor.kind === 'md'
@@ -494,10 +752,10 @@ const isPdfNote = (n: Note): n is Note & { anchor: PdfAnchor } => n.anchor.kind 
 const notesUI = new NotesUI({
   reveal: revealNote,
   locate(n) {
-    if (n.anchor.kind === 'pdf') return { label: `стр. ${n.anchor.page}`, order: n.anchor.page + (n.anchor.rects[0]?.y ?? 0) }
+    if (n.anchor.kind === 'pdf') return { label: t('notes.page', { n: n.anchor.page }), order: n.anchor.page + (n.anchor.rects[0]?.y ?? 0) }
     const r = editor.noteRanges().find((x) => x.id === n.id)
     const line = r ? editor.view.state.doc.lineAt(r.from).number - 1 : n.anchor.line
-    return { label: `строка ${line + 1}`, order: r ? r.from : 1e12 + n.anchor.line }
+    return { label: t('notes.line', { n: line + 1 }), order: r ? r.from : 1e12 + n.anchor.line }
   },
   isOrphan: (n) => orphans.has(n.id),
   changed() {
@@ -518,7 +776,7 @@ async function parentDir(path: string): Promise<FileSystemDirectoryHandle | null
   }
 }
 
-/** Загрузить заметки показанного документа (PDF или markdown). */
+/** Load the notes of the shown document (PDF or markdown). */
 async function reloadNotes() {
   const seq = ++notesSeq
   const cur = pdf
@@ -531,18 +789,18 @@ async function reloadNotes() {
     target = { dir: doc.path ? await parentDir(doc.path) : null, fileName: doc.name, fallbackKey: key.replace(/^view:/, 'notes:') }
   }
   const list = await loadNotes(target)
-  if (seq !== notesSeq) return // пока читали, открыли другой документ
+  if (seq !== notesSeq) return // another document was opened while we were reading
   notesTarget = target
   notesUI.set(
     list,
     target.dir
-      ? `Хранятся в файле ${sidecarName(target.fileName)} рядом с документом`
-      : 'Хранятся в этом браузере. Откройте папку с документом, чтобы они сохранялись в файл рядом с ним',
+      ? t('notes.whereFile', { file: sidecarName(target.fileName) })
+      : t('notes.whereBrowser'),
   )
   applyNotes(true)
 }
 
-/** resolve — заново найти фрагменты заметок в тексте (после загрузки или изменения списка). */
+/** resolve: find the notes' passages in the text again (after loading or a change to the list). */
 function applyNotes(resolve: boolean) {
   const list = notesUI.notes
   if (pdf) {
@@ -564,7 +822,7 @@ function applyNotes(resolve: boolean) {
   notesUI.render()
 }
 
-/** Подсветка в превью через CSS Custom Highlight API: DOM не меняется, патчи превью ей не мешают. */
+/** Preview highlighting via the CSS Custom Highlight API: the DOM is untouched, so preview patches don't interfere. */
 function highlightPreview() {
   previewNoteRanges.clear()
   if (!supportsHighlights) return
@@ -573,7 +831,7 @@ function highlightPreview() {
   const idx = previewIndex(previewEl)
   const st = editor.view.state
   for (const r of live) {
-    // ищем по актуальному тексту фрагмента из редактора
+    // search by the passage's current text from the editor
     const range = idx.find({
       kind: 'md',
       line: st.doc.lineAt(r.from).number - 1,
@@ -586,7 +844,7 @@ function highlightPreview() {
   CSS.highlights.set('note', new Highlight(...previewNoteRanges.values()))
 }
 
-/** Перенести сдвинутые правками позиции заметок в их привязки. true — что-то изменилось. */
+/** Copy note positions shifted by edits into their anchors. Returns true if anything changed. */
 function syncMdAnchors(): boolean {
   if (pdf) return false
   const st = editor.view.state
@@ -596,7 +854,7 @@ function syncMdAnchors(): boolean {
     if (!isMdNote(n)) continue
     const r = live.get(n.id)
     if (!r) {
-      orphans.add(n.id) // фрагмент удалён целиком; привязку не трогаем
+      orphans.add(n.id) // the whole passage was deleted; leave the anchor as is
       continue
     }
     const quote = st.sliceDoc(r.from, r.to)
@@ -622,22 +880,22 @@ function flushNotes() {
 }
 
 async function persistNotes(interactive: boolean) {
-  const t = notesTarget
-  if (!t) return
+  const target = notesTarget
+  if (!target) return
   try {
-    const where = await saveNotes(t, notesUI.notes, interactive)
-    if (where === 'browser' && t.dir) toast('Нет доступа к папке: заметки сохранены в браузере')
+    const where = await saveNotes(target, notesUI.notes, interactive)
+    if (where === 'browser' && target.dir) toast(t('toast.notesNoFolder'))
   } catch (e) {
-    toast(`Не удалось сохранить заметки: ${(e as Error).message}`)
+    toast(t('toast.notesSaveFailed', { e: (e as Error).message }))
   }
 }
 
 function revealNote(n: Note) {
   if (n.anchor.kind === 'pdf') return readerInstance?.revealNote(n.id, n.anchor.rects)
   const r = editor.noteRanges().find((x) => x.id === n.id)
-  if (!r) return toast('Фрагмент этой заметки не найден в тексте')
+  if (!r) return toast(t('toast.noteNotFound'))
   if (mode === 'preview') sync.scrollPreviewToLine(Math.max(0, editor.view.state.doc.lineAt(r.from).number - 4))
-  else editor.reveal(r.from, r.to) // в Split превью подтянется синхронным скроллом
+  else editor.reveal(r.from, r.to) // in Split the preview follows via synced scrolling
   const range = previewNoteRanges.get(n.id)
   if (range && supportsHighlights) {
     CSS.highlights.set('note-active', new Highlight(range))
@@ -645,7 +903,7 @@ function revealNote(n: Note) {
   }
 }
 
-/** Выделенный сейчас фрагмент: в PDF, в превью или в редакторе. */
+/** The current selection: in the PDF, the preview or the editor. */
 function currentSelection(): { anchor: Anchor; rect: DOMRect } | null {
   if (pdf) return readerInstance?.selection() ?? null
   const inPreview = previewSelection(previewEl)
@@ -671,12 +929,12 @@ function currentSelection(): { anchor: Anchor; rect: DOMRect } | null {
 
 function addFromSelection() {
   const s = currentSelection()
-  if (!s) return toast('Сначала выделите фрагмент текста')
+  if (!s) return toast(t('toast.selectFirst'))
   addBtn.hidden = true
   notesUI.create(s.anchor, s.rect)
 }
 
-// кнопка «＋ Заметка» рядом с выделением
+// the «＋ Note» button next to the selection
 const addBtn = $('note-add')
 let addFrame = 0
 function scheduleAddButton() {
@@ -695,13 +953,13 @@ function updateAddButton() {
 }
 document.addEventListener('selectionchange', scheduleAddButton)
 document.addEventListener('scroll', scheduleAddButton, { capture: true, passive: true })
-// pointerdown + preventDefault: иначе клик по кнопке сбросит выделение
+// pointerdown + preventDefault: otherwise clicking the button would clear the selection
 addBtn.addEventListener('pointerdown', (e) => {
   e.preventDefault()
   addFromSelection()
 })
 
-// клик по подсвеченному фрагменту в превью открывает заметку
+// clicking a highlighted passage in the preview opens its note
 previewEl.addEventListener('click', (e) => {
   if (!previewNoteRanges.size || (e.target as Element).closest('a') || !getSelection()?.isCollapsed) return
   const p = caretAt(e.clientX, e.clientY)
@@ -710,7 +968,7 @@ previewEl.addEventListener('click', (e) => {
     try {
       if (r.isPointInRange(p.node, p.offset)) return notesUI.edit(id, r.getBoundingClientRect())
     } catch {
-      // узел из другого документа или уже удалён
+      // node from another document or already removed
     }
   }
 })
@@ -724,11 +982,11 @@ function showNotesPanel(show: boolean) {
 $('btn-notes').onclick = () => showNotesPanel(!!notesPanel.hidden)
 $('notes-close').onclick = () => showNotesPanel(false)
 
-// --- Экспорт заметок в Markdown ---
+// --- Exporting notes to Markdown ---
 
 const exportMenu = $('notes-export-menu')
 $('notes-export').onclick = () => {
-  if (!notesUI.notes.length) return toast('У этого документа нет заметок')
+  if (!notesUI.notes.length) return toast(t('toast.noNotes'))
   exportMenu.hidden = !exportMenu.hidden
 }
 document.addEventListener('pointerdown', (e) => {
@@ -738,29 +996,31 @@ exportMenu.onclick = async (e) => {
   const action = (e.target as HTMLElement).closest<HTMLElement>('[data-export]')?.dataset.export
   if (!action) return
   exportMenu.hidden = true
-  flushNotes() // позиции после последних правок
+  flushNotes() // positions after the latest edits
   const docName = pdf ? pdf.name : doc.name
   const md = notesUI.toMarkdown(docName)
   const fileName = `${docName.replace(/\.(md|markdown|mdown|mkd)$/i, '')}.notes.md`
   try {
     if (action === 'copy') {
       await navigator.clipboard.writeText(md)
-      toast('Заметки скопированы')
+      toast(t('toast.notesCopied'))
     } else if (action === 'file') {
       const r = await saveFileAs(fileName, md)
-      if (r) toast(r === 'downloaded' ? `Файл ${fileName} скачан` : `Сохранено в ${r.name}`)
+      if (r) toast(r === 'downloaded' ? t('toast.downloaded', { name: fileName }) : t('toast.savedTo', { name: r.name }))
     } else if (action === 'open') {
-      if (!confirmDiscard()) return
+      // a new unsaved document in its own tab: it can be extended and saved with Ctrl+S
+      const tab = newMdTab(fileName)
+      tab.dirty = true
+      insertTab(tab)
       closePdf()
-      // новый несохранённый документ: можно дописать и сохранить через Ctrl+S
-      loadDoc(md, fileName, null, null, 0, true)
+      loadDoc(tab, md, 0, false)
     }
   } catch (err) {
-    toast(`Не удалось экспортировать: ${(err as Error).message}`)
+    toast(t('toast.exportFailed', { e: (err as Error).message }))
   }
 }
 
-// --- Папка ---------------------------------------------------------------------
+// --- Folder -------------------------------------------------------------------
 
 const folderName = $('folder-name')
 const restoreBtn = $('btn-restore')
@@ -773,27 +1033,27 @@ async function openFolder(dir: FileSystemDirectoryHandle) {
   setSidebar(true)
   kvSet('dir', dir)
   await tree.load(dir)
-  // текущие документы могли оказаться внутри новой папки
-  doc.path = doc.handle ? await pathInFolder(doc.handle) : null
-  if (pdf) pdf.path = pdf.handle ? await pathInFolder(pdf.handle) : null
+  // the current documents may be inside the new folder
+  for (const tab of tabs) tab.path = tab.handle ? await pathInFolder(tab.handle) : null
+  persistTabs()
   tree.setActive(pdf ? pdf.path : doc.path)
   preview.setAssetResolver(doc.path ? assetResolver(doc.path) : null)
   updateTitle()
   scheduleRender()
-  void reloadNotes() // теперь заметки можно хранить в файле рядом с документом
+  void reloadNotes() // notes can now be stored in a file next to the document
 }
 
 async function openFolderDialog() {
-  if (!canPickDirectory) return toast('Открытие папок поддерживается только в Chrome/Edge')
+  if (!canPickDirectory) return toast(t('toast.folderUnsupported'))
   try {
     const dir = await pickDirectory()
     if (dir) await openFolder(dir)
   } catch (e) {
-    toast(`Не удалось открыть папку: ${(e as Error).message}`)
+    toast(t('toast.folderFailed', { e: (e as Error).message }))
   }
 }
 
-// --- Раскладка -----------------------------------------------------------------
+// --- Layout -------------------------------------------------------------------
 
 const store = {
   get: (k: string) => {
@@ -811,7 +1071,7 @@ const store = {
 }
 
 function setMode(m: string) {
-  // строка, которую видно сейчас, должна остаться наверху и в новом режиме
+  // the line visible now must stay at the top in the new mode too
   const line = viewReady && !pdf && m !== mode ? topLine() : null
   mode = m
   app.dataset.mode = m
@@ -854,7 +1114,7 @@ divider.addEventListener('dblclick', () => {
   store.set('split', '0.5')
 })
 
-// --- События -------------------------------------------------------------------
+// --- Events -------------------------------------------------------------------
 
 $('btn-new').onclick = newDoc
 $('btn-open').onclick = openFileDialog
@@ -866,26 +1126,40 @@ $('mode-switch').onclick = (e) => {
   if (m) setMode(m)
 }
 initTheme($('btn-theme'))
+
+// interface language: the button shows the current one and switches to the next
+const langBtn = $('btn-lang')
+langBtn.textContent = lang.toUpperCase()
+langBtn.onclick = () => {
+  setLang(LANGS[(LANGS.indexOf(lang) + 1) % LANGS.length])
+  // the draft, position and notes are saved on beforeunload and restored after the reload
+  location.reload()
+}
 zoomBtn.onclick = () => changeZoom(1)
 previewPane.addEventListener('scroll', saveViewSoon, { passive: true })
 
-// Ctrl+колесо: масштаб текста заметки (у PDF свой обработчик)
-let wheelAcc = 0
+// Ctrl+wheel and touchpad pinch: smooth note text zoom (the PDF reader has its own handler)
+let wheelAnchor: number | null = null
+const wheelZoom = smoothWheelZoom({
+  min: ZOOM_MIN,
+  max: ZOOM_MAX,
+  start() {
+    wheelAnchor = viewReady ? topLine() : null
+    return zoom
+  },
+  apply: (z) => changeZoom(z, wheelAnchor ?? undefined),
+})
 app.addEventListener(
   'wheel',
   (e) => {
     if (pdf || !(e.ctrlKey || e.metaKey)) return
     e.preventDefault()
-    wheelAcc += e.deltaY
-    if (Math.abs(wheelAcc) >= 60) {
-      stepZoom(wheelAcc < 0 ? 1 : -1)
-      wheelAcc = 0
-    }
+    wheelZoom(e)
   },
   { passive: false },
 )
 
-// --- Ширина текста превью ---
+// --- Preview text width ---
 
 const DEFAULT_WIDTH = 1200
 const widthBtn = $('btn-width')
@@ -894,15 +1168,15 @@ const widthRange = $<HTMLInputElement>('width-range')
 const widthFull = $<HTMLInputElement>('width-full')
 const widthVal = $('width-val')
 
-/** 0 — во всю ширину окна. */
+/** 0 means the full window width. */
 function setReadWidth(px: number) {
   const full = px === 0
   app.style.setProperty('--read-width', full ? 'none' : `${px}px`)
   widthFull.checked = full
   widthRange.disabled = full
   if (!full) widthRange.value = String(px)
-  widthVal.textContent = full ? 'во всю ширину' : `${px} px`
-  widthBtn.title = `Ширина текста: ${widthVal.textContent} (Alt+[ / Alt+])`
+  widthVal.textContent = full ? t('width.fullValue') : `${px} px`
+  widthBtn.title = t('width.titleValue', { v: widthVal.textContent })
   store.set('readWidth', String(px))
 }
 
@@ -919,14 +1193,14 @@ document.addEventListener('pointerdown', (e) => {
   if (!widthPop.hidden && !$('width-ctl').contains(e.target as Node)) toggleWidthPop(false)
 })
 
-/** Шаг ширины с клавиатуры: Alt+[ уже, Alt+] шире. */
+/** Keyboard width step: Alt+[ narrower, Alt+] wider. */
 function stepReadWidth(dir: -1 | 1) {
   const cur = widthFull.checked ? +widthRange.max : +widthRange.value
   const next = Math.min(+widthRange.max, Math.max(+widthRange.min, cur + dir * 100))
   setReadWidth(next)
 }
 
-/** Клавиши читалки PDF. true — событие обработано. */
+/** PDF reader keys. Returns true if the event was handled. */
 function handlePdfKey(e: KeyboardEvent, mod: boolean, k: string): boolean {
   const run = (fn: (r: PdfReader) => void) => {
     e.preventDefault()
@@ -937,7 +1211,7 @@ function handlePdfKey(e: KeyboardEvent, mod: boolean, k: string): boolean {
   if (mod && !e.altKey && (e.code === 'Equal' || e.code === 'NumpadAdd')) return run((r) => r.zoomIn())
   if (mod && !e.altKey && (e.code === 'Minus' || e.code === 'NumpadSubtract')) return run((r) => r.zoomOut())
   if (mod && !e.altKey && (e.code === 'Digit0' || e.code === 'Numpad0')) return run((r) => r.zoomReset())
-  // сохранять нечего, режимы редактора к PDF не относятся
+  // nothing to save, and editor modes don't apply to PDFs
   if ((mod && !e.altKey && k === 's') || (e.altKey && !mod && /^Digit[123]$/.test(e.code))) {
     e.preventDefault()
     return true
@@ -986,7 +1260,7 @@ window.addEventListener(
   true,
 )
 
-// ссылки на другие .md внутри папки открываем в редакторе
+// links to other .md files inside the folder open in the editor
 previewEl.addEventListener('click', (e) => {
   const a = (e.target as Element).closest('a')
   const href = a?.getAttribute('href')
@@ -994,10 +1268,10 @@ previewEl.addEventListener('click', (e) => {
   e.preventDefault()
   const p = doc.path && tree.root ? resolvePath(doc.path, href) : null
   if (p && tree.has(p)) tree.open(p)
-  else toast('Ссылка ведёт на файл вне открытой папки')
+  else toast(t('toast.linkOutside'))
 })
 
-// drag & drop файла или папки
+// drag & drop of a file or folder
 const dropzone = $('dropzone')
 let dragDepth = 0
 const hasFiles = (e: DragEvent) => e.dataTransfer?.types.includes('Files')
@@ -1022,7 +1296,7 @@ window.addEventListener('drop', async (e) => {
   dropzone.hidden = true
   const item = [...(e.dataTransfer?.items ?? [])].find((i) => i.kind === 'file')
   if (!item) return
-  // оба вызова обязаны быть синхронными внутри обработчика drop
+  // both calls must be synchronous inside the drop handler
   type WithHandle = DataTransferItem & { getAsFileSystemHandle?: () => Promise<FileSystemHandle | null> }
   const handlePromise = (item as WithHandle).getAsFileSystemHandle?.()
   const file = item.getAsFile()
@@ -1036,7 +1310,7 @@ window.addEventListener('drop', async (e) => {
       await openAny(file, null, null)
     }
   } catch (e) {
-    toast(`Не удалось открыть: ${(e as Error).message}`)
+    toast(t('toast.openFailed', { e: (e as Error).message }))
   }
 })
 
@@ -1044,8 +1318,8 @@ window.addEventListener('beforeunload', (e) => {
   saveDraftNow()
   saveViewNow()
   flushNotes()
-  // текст в черновике не потеряется, но файл на диске останется старым
-  if (doc.dirty && doc.handle) e.preventDefault()
+  // the text is safe in the draft, but the file on disk would stay outdated
+  if (tabs.some((tab) => tab.kind === 'md' && tab.dirty && tab.handle)) e.preventDefault()
 })
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'hidden') {
@@ -1054,15 +1328,113 @@ document.addEventListener('visibilitychange', () => {
   }
 })
 
-// --- Установка как приложения и открытие файлов из системы ---------------------
+// --- History of opened files -------------------------------------------------
+
+const recentPop = $('recent-pop')
+const recentListEl = $('recent-list')
+
+async function progressLabel(e: RecentEntry): Promise<string> {
+  if (!e.posKey) return ''
+  if (e.kind === 'pdf') {
+    const p = await kvGet<{ page: number; pages?: number }>(e.posKey)
+    if (!p) return ''
+    return p.pages ? t('recent.pageOf', { n: p.page, total: p.pages }) : t('recent.page', { n: p.page })
+  }
+  const v = await kvGet<ViewState>(e.posKey)
+  if (!v) return ''
+  const n = Math.floor(v.line) + 1
+  return v.lines ? t('recent.lineOf', { n: Math.min(n, v.lines), total: v.lines }) : t('notes.line', { n })
+}
+
+async function renderRecent() {
+  const list = await recentList()
+  const labels = await Promise.all(list.map(progressLabel))
+  recentListEl.textContent = ''
+  $('recent-clear').hidden = !list.length
+  if (!list.length) {
+    const p = document.createElement('p')
+    p.className = 'recent-empty'
+    p.textContent = t('recent.empty')
+    recentListEl.appendChild(p)
+    return
+  }
+  list.forEach((e, i) => {
+    const row = document.createElement('div')
+    row.className = 'recent-item'
+    const open = document.createElement('button')
+    open.className = 'recent-open'
+    open.title = e.where ?? e.name
+    const name = document.createElement('span')
+    name.className = 'recent-name'
+    name.textContent = e.name
+    if (e.kind === 'pdf') {
+      const badge = document.createElement('span')
+      badge.className = 'recent-badge'
+      badge.textContent = 'PDF'
+      name.append(' ', badge)
+    }
+    const meta = document.createElement('span')
+    meta.className = 'recent-meta'
+    meta.textContent = [labels[i], fmtDate(e.opened)].filter(Boolean).join(' · ')
+    open.append(name, meta)
+    open.onclick = () => void openRecent(e)
+    const del = document.createElement('button')
+    del.className = 'recent-del icon'
+    del.textContent = '✕'
+    del.title = t('recent.remove')
+    del.onclick = async () => {
+      await recentRemove(e.handle)
+      await renderRecent()
+    }
+    row.append(open, del)
+    recentListEl.appendChild(row)
+  })
+}
+
+/** Reopen a file from the history; the click lets the browser ask for permission again. */
+async function openRecent(e: RecentEntry) {
+  toggleRecent(false)
+  try {
+    if (!(await ensurePermission(e.handle, 'read'))) return
+    const file = await e.handle.getFile()
+    await openAny(file, e.handle, await pathInFolder(e.handle))
+  } catch (err) {
+    if ((err as DOMException).name === 'NotFoundError') {
+      toast(t('recent.missing', { name: e.name }))
+      await recentRemove(e.handle)
+    } else {
+      toast(t('toast.openFailed', { e: (err as Error).message }))
+    }
+  }
+}
+
+function toggleRecent(show = !!recentPop.hidden) {
+  recentPop.hidden = !show
+  $('btn-recent').classList.toggle('on', show)
+  if (show) void renderRecent()
+}
+
+$('btn-recent').onclick = () => toggleRecent()
+$('recent-clear').onclick = async () => {
+  await recentClear()
+  await renderRecent()
+}
+document.addEventListener('pointerdown', (e) => {
+  if (!recentPop.hidden && !$('recent-ctl').contains(e.target as Node)) toggleRecent(false)
+})
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && !recentPop.hidden) toggleRecent(false)
+})
+
+// --- Installing as an app and opening files from the system -------------------
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   navigator.serviceWorker.register('/sw.js').catch(() => {})
 }
 
-// Кнопка «Установить» видна всегда, пока редактор открыт вкладкой, а не установленным приложением.
-// Chromium присылает beforeinstallprompt не сразу (после взаимодействия со страницей),
-// поэтому без него кнопка подсказывает установку через меню браузера.
+// The Install button is always visible while the editor runs in a tab rather than as an installed app.
+// Chromium sends beforeinstallprompt only after some interaction with the page,
+// so until then the button explains how to install from the browser menu.
 type InstallPrompt = Event & { prompt(): Promise<void>; userChoice: Promise<{ outcome: string }> }
 let installPrompt: InstallPrompt | null = null
 const installBtn = $('btn-install')
@@ -1075,7 +1447,7 @@ window.addEventListener('beforeinstallprompt', (e) => {
 })
 window.addEventListener('appinstalled', () => {
   installBtn.hidden = true
-  toast('Установлено. Теперь выполните ./mdeditor default, чтобы открывать .md и .pdf по двойному клику')
+  toast(t('toast.installed'))
 })
 installBtn.onclick = async () => {
   if (installPrompt) {
@@ -1083,19 +1455,13 @@ installBtn.onclick = async () => {
     installPrompt = null
     return
   }
-  alert(
-    'Установите через меню Chromium:\n\n' +
-      '⋮ (справа вверху) → «Трансляция, сохранение и отправка» → «Установить страницу как приложение…»\n' +
-      '(в некоторых версиях: ⋮ → «Установить MD Editor…»)\n\n' +
-      'или нажмите значок установки в правой части адресной строки.\n\n' +
-      'Затем выполните в терминале: ./mdeditor default',
-  )
+  alert(t('install.howto'))
 }
 
 interface LaunchParams {
   files: FileSystemHandle[]
 }
-/** Файл, с которым приложение открыли из файлового менеджера (File Handling API). */
+/** A file the app was opened with from the file manager (File Handling API). */
 function handleLaunches() {
   const queue = (window as unknown as { launchQueue?: { setConsumer(cb: (p: LaunchParams) => void): void } }).launchQueue
   queue?.setConsumer(async ({ files }) => {
@@ -1104,12 +1470,12 @@ function handleLaunches() {
     try {
       await openAny(await h.getFile(), h, await pathInFolder(h))
     } catch (e) {
-      toast(`Не удалось открыть: ${(e as Error).message}`)
+      toast(t('toast.openFailed', { e: (e as Error).message }))
     }
   })
 }
 
-// --- Старт ---------------------------------------------------------------------
+// --- Startup ------------------------------------------------------------------
 
 async function init() {
   const split = parseFloat(store.get('split') ?? '')
@@ -1123,7 +1489,13 @@ async function init() {
   if (store.get('pdfInvert') === '0') pdfPane.classList.remove('invert')
   setKind('md')
 
-  const [draft, dir] = await Promise.all([kvGet<Draft>('draft'), kvGet<FileSystemDirectoryHandle>('dir')])
+  type SavedTab = Pick<Tab, 'kind' | 'id' | 'name' | 'path' | 'handle'>
+  const [savedTabs, activeMd, last, dir] = await Promise.all([
+    kvGet<SavedTab[]>('tabs'),
+    kvGet<string>('activeMd'),
+    kvGet<{ name: string; path: string | null; handle: FileSystemFileHandle | null }>('lastPdf'),
+    kvGet<FileSystemDirectoryHandle>('dir'),
+  ])
 
   if (dir) {
     folderName.textContent = dir.name
@@ -1131,7 +1503,7 @@ async function init() {
       tree.root = dir
       await tree.load(dir)
     } else {
-      // браузер требует жест пользователя для повторного доступа
+      // the browser requires a user gesture to grant access again
       restoreBtn.hidden = false
       restoreBtn.onclick = async () => {
         if (await ensurePermission(dir, 'read')) await openFolder(dir)
@@ -1139,13 +1511,41 @@ async function init() {
     }
   }
 
-  if (draft) loadDoc(draft.text, draft.name, draft.handle ?? null, draft.path, draft.cursor, draft.dirty)
-  else loadDoc(WELCOME, 'welcome.md', null, null)
+  // the tabs of the previous session
+  if (savedTabs) {
+    for (const s of savedTabs) tabs.push(s.kind === 'md' ? { ...s, kind: 'md', dirty: false } : { ...s, kind: 'pdf' })
+  } else {
+    // before tabs there was one draft and, later, a list of PDFs
+    const [oldDraft, oldPdfs] = await Promise.all([kvGet<Draft>('draft'), kvGet<{ name: string; path: string | null; handle: FileSystemFileHandle | null }[]>('pdfTabs')])
+    if (oldDraft) {
+      const tab = newMdTab(oldDraft.name, oldDraft.handle ?? null, oldDraft.path)
+      tabs.push(tab)
+      await kvSet(`draft:${tab.id}`, oldDraft)
+    }
+    for (const p of oldPdfs ?? (last?.handle ? [last] : [])) {
+      if (p.handle) tabs.push({ kind: 'pdf', id: crypto.randomUUID(), name: p.name, path: p.path, handle: p.handle })
+    }
+    void kvDel('draft')
+    void kvDel('pdfTabs')
+  }
+  const isMd = (x: Tab): x is MdTab => x.kind === 'md'
+  const first = tabs.filter(isMd).find((x) => x.id === activeMd) ?? tabs.find(isMd)
+  if (first) {
+    const r = await readMdTab(first, false).catch(() => null)
+    first.dirty = r?.dirty ?? false
+    loadDoc(first, r?.text ?? '', r?.cursor ?? 0, false)
+  } else {
+    // only PDFs were open: an empty note under them, without a tab; nothing at all: the welcome page
+    const onlyPdfs = tabs.length > 0
+    const note = newMdTab(onlyPdfs ? 'untitled.md' : 'welcome.md')
+    if (!onlyPdfs) tabs.push(note)
+    loadDoc(note, onlyPdfs ? '' : WELCOME, 0, false)
+  }
+  persistTabs()
   viewReady = true
   editor.view.focus()
-
-  // последний открытый PDF, если браузер ещё помнит разрешение на чтение
-  const last = await kvGet<PdfDoc>('lastPdf')
+  // the last shown PDF, if the browser still remembers the read permission;
+  // otherwise its tab waits for a click, which lets the browser ask again
   if (last?.handle && (await ensurePermission(last.handle, 'read', false))) {
     try {
       await openPdf(await last.handle.getFile(), last.handle, last.path)
@@ -1154,7 +1554,14 @@ async function init() {
     }
   }
 
-  // файл, открытый из системы, обрабатываем последним: он важнее черновика и прошлого PDF
+  // the empty note under the PDFs is on screen when the last PDF could not be reopened: give it a tab
+  if (!pdf && !tabs.includes(doc)) {
+    tabs.unshift(doc)
+    persistTabs()
+    renderTabs()
+  }
+
+  // a file opened from the system is handled last: it takes priority over the draft and the previous PDF
   handleLaunches()
 }
 

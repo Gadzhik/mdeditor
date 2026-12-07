@@ -11,7 +11,7 @@ DOMPurify.addHook('afterSanitizeAttributes', (node) => {
       node.setAttribute('rel', 'noopener noreferrer')
     }
   } else if (node.tagName === 'IMG') {
-    // относительные картинки резолвим из открытой папки, а не с сервера приложения
+    // relative images are resolved from the open folder, not from the app server
     const src = node.getAttribute('src')
     if (src && isRelative(src)) {
       node.setAttribute('data-rel', src)
@@ -38,8 +38,8 @@ export class Preview {
   private queued: string | null = null
 
   /**
-   * onRendered вызывается после патча DOM;
-   * onRerenderNeeded — когда превью устарело без правки текста (догрузился язык подсветки).
+   * onRendered is called after the DOM is patched;
+   * onRerenderNeeded when the preview is outdated without a text edit (a highlighting language finished loading).
    */
   constructor(
     private root: HTMLElement,
@@ -54,7 +54,7 @@ export class Preview {
         return
       }
       this.inFlight = false
-      // пока воркер парсил, текст мог измениться: отправляем только последнюю версию
+      // the text may have changed while the worker was parsing: send only the latest version
       if (this.queued !== null) {
         const next = this.queued
         this.queued = null
@@ -72,12 +72,12 @@ export class Preview {
     this.invalidate()
   }
 
-  /** Сбросить кэш: следующий render перестроит все блоки. */
+  /** Reset the cache: the next render rebuilds all blocks. */
   invalidate() {
     for (const b of this.blocks) b.html = ''
   }
 
-  /** true, пока воркер готовит новую версию превью. */
+  /** true while the worker is preparing a new version of the preview. */
   get busy() {
     return this.inFlight
   }
@@ -93,7 +93,7 @@ export class Preview {
   }
 
   private patch(next: RenderedBlock[]) {
-    // общий префикс и суффикс остаются в DOM как есть, заменяется только середина
+    // the common prefix and suffix stay in the DOM as is, only the middle is replaced
     const old = this.blocks
     let p = 0
     while (p < old.length && p < next.length && old[p].html === next[p].html) p++
@@ -116,7 +116,7 @@ export class Preview {
     this.root.insertBefore(frag, anchor)
     this.blocks = [...old.slice(0, p), ...fresh, ...old.slice(old.length - s)]
 
-    // номера строк сдвигаются и у неизменённых блоков после правки (префикс не трогаем)
+    // line numbers shift for unchanged blocks after the edit too (the prefix is left alone)
     for (let k = p; k < next.length; k++) {
       const b = this.blocks[k]
       const { start, end } = next[k]

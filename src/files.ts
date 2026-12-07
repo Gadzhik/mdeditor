@@ -1,4 +1,6 @@
-// File System Access API (Chrome/Edge) с fallback на <input type=file> и скачивание.
+// File System Access API (Chrome/Edge) with a fallback to <input type=file> and downloads.
+
+import { t } from './i18n'
 
 export interface OpenedFile {
   file: File
@@ -14,8 +16,8 @@ interface FSAWindow {
 const w = window as unknown as FSAWindow
 
 const mdTypes = [{ description: 'Markdown', accept: { 'text/markdown': ['.md', '.markdown', '.mdown', '.txt'] } }]
-// один общий фильтр: при нескольких Chrome показывает только первый
-const openTypes = [{ description: 'Markdown и PDF', accept: { 'text/markdown': ['.md', '.markdown', '.mdown', '.txt'], 'application/pdf': ['.pdf'] } }]
+// one shared filter: with several, Chrome shows only the first
+const openTypes = [{ description: t('files.filter'), accept: { 'text/markdown': ['.md', '.markdown', '.mdown', '.txt'], 'application/pdf': ['.pdf'] } }]
 
 export const isPdf = (name: string) => /\.pdf$/i.test(name)
 
@@ -55,7 +57,7 @@ type PermHandle = FileSystemHandle & {
   requestPermission?: (d: { mode: 'read' | 'readwrite' }) => Promise<PermissionState>
 }
 
-/** request=false — только проверить, без диалога (вызов вне жеста пользователя). */
+/** request=false: only check, without a prompt (for calls outside a user gesture). */
 export async function ensurePermission(handle: FileSystemHandle, mode: 'read' | 'readwrite', request = true): Promise<boolean> {
   const h = handle as PermHandle
   if (!h.queryPermission) return true
@@ -71,7 +73,7 @@ export async function writeFile(handle: FileSystemFileHandle, text: string): Pro
   return true
 }
 
-/** Возвращает новый handle, `null` при отмене, либо `'downloaded'` в fallback-режиме. */
+/** Returns the new handle, `null` if cancelled, or `'downloaded'` in fallback mode. */
 export async function saveFileAs(name: string, text: string): Promise<FileSystemFileHandle | 'downloaded' | null> {
   if (w.showSaveFilePicker) {
     try {

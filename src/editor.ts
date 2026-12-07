@@ -19,7 +19,7 @@ const highlight = HighlightStyle.define([
   { tag: t.monospace, color: 'var(--c-code)' },
   { tag: t.quote, color: 'var(--c-muted)', fontStyle: 'italic' },
   { tag: [t.processingInstruction, t.meta, t.contentSeparator, t.labelName], color: 'var(--c-muted)' },
-  // токены внутри fenced-блоков
+  // tokens inside fenced blocks
   { tag: [t.keyword, t.operatorKeyword, t.modifier], color: 'var(--h-keyword)' },
   { tag: [t.string, t.special(t.string), t.regexp], color: 'var(--h-string)' },
   { tag: [t.comment, t.lineComment, t.blockComment], color: 'var(--h-comment)', fontStyle: 'italic' },
@@ -45,7 +45,7 @@ const theme = EditorView.theme({
   '.cm-textfield, .cm-button': { background: 'var(--c-bg)', color: 'var(--c-fg)', border: '1px solid var(--c-border)', borderRadius: '4px', backgroundImage: 'none' },
 })
 
-/** Ctrl+B / Ctrl+I: обернуть выделение маркером или снять его, если он уже есть. */
+/** Ctrl+B / Ctrl+I: wrap the selection in a marker, or remove it if already present. */
 function toggleMark(mark: string) {
   return (view: EditorView) => {
     const { state } = view
@@ -70,7 +70,7 @@ function toggleMark(mark: string) {
   }
 }
 
-// --- Подсветка заметок: диапазоны сдвигаются вместе с правками текста ---
+// --- Note highlighting: ranges move along with text edits ---
 
 export interface NoteRange {
   id: string
@@ -103,12 +103,15 @@ export interface Editor {
   view: EditorView
   getValue(): string
   setValue(text: string, cursor?: number): void
+  /** The whole editor state (text, selection, undo history), to keep an inactive tab. */
+  getState(): EditorState
+  setState(state: EditorState): void
   cursor(): number
   setCursor(pos: number): void
   setNoteRanges(ranges: NoteRange[]): void
-  /** Текущие (с учётом правок) диапазоны заметок. Удалённые целиком сюда не попадают. */
+  /** Current note ranges (after edits). Fully deleted ones are not included. */
   noteRanges(): { id: string; from: number; to: number }[]
-  /** Выделить диапазон и прокрутить к нему. */
+  /** Select a range and scroll to it. */
   reveal(from: number, to: number): void
 }
 
@@ -148,11 +151,16 @@ export function createEditor(parent: HTMLElement, onChange: () => void, onScroll
   return {
     view,
     getValue: () => view.state.doc.toString(),
-    // новое состояние: сбрасывает историю undo при открытии другого файла
+    // a new state: resets the undo history when another file is opened
     setValue(text, cursor = 0) {
       view.setState(makeState(text, cursor))
       view.scrollDOM.scrollTop = 0
       if (cursor) view.dispatch({ effects: EditorView.scrollIntoView(Math.min(cursor, text.length), { y: 'center' }) })
+    },
+    getState: () => view.state,
+    setState(state) {
+      view.setState(state)
+      view.scrollDOM.scrollTop = 0
     },
     cursor: () => view.state.selection.main.head,
     setCursor: (pos) => view.dispatch({ selection: { anchor: Math.min(pos, view.state.doc.length) } }),

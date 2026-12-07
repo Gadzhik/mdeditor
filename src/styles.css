@@ -96,7 +96,7 @@ html, body {
 body { display: flex; flex-direction: column; overflow: hidden; }
 body.resizing { cursor: col-resize; user-select: none; }
 
-/* --- Панель инструментов --- */
+/* --- Toolbar --- */
 #toolbar {
   display: flex;
   align-items: center;
@@ -135,7 +135,7 @@ button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
 .seg button { border-radius: 5px; padding: 3px 10px; }
 .seg button.on { background: var(--c-bg); box-shadow: 0 0 0 1px var(--c-border); }
 
-/* --- Ширина текста --- */
+/* --- Text width --- */
 #width-ctl { position: relative; }
 #width-pop {
   position: absolute;
@@ -159,10 +159,78 @@ button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
 #width-range:disabled { opacity: 0.4; }
 #btn-width.on { background: var(--c-border); }
 
-/* --- Раскладка --- */
+/* --- History of opened files --- */
+#recent-ctl { position: relative; }
+#btn-recent.on { background: var(--c-border); }
+#recent-pop {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 15;
+  width: 360px;
+  max-height: min(70vh, 560px);
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--c-bg);
+  border: 1px solid var(--c-border);
+  border-radius: 8px;
+  box-shadow: 0 6px 24px rgb(0 0 0 / 0.15);
+}
+#recent-list { overflow-y: auto; min-height: 0; }
+.recent-item { display: flex; align-items: center; border-radius: 6px; }
+.recent-item:hover { background: var(--c-border); }
+.recent-open { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; padding: 6px 10px; }
+.recent-open:hover, .recent-del:hover { background: transparent; }
+.recent-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.recent-badge { font-size: 10px; padding: 0 4px; border: 1px solid var(--c-border); border-radius: 4px; color: var(--c-muted); vertical-align: 1px; }
+.recent-meta { font-size: 12px; color: var(--c-muted); }
+.recent-del { visibility: hidden; font-size: 12px; color: var(--c-muted); }
+.recent-item:hover .recent-del { visibility: visible; }
+.recent-empty { margin: 8px 10px; color: var(--c-muted); font-size: 13px; }
+#recent-clear { margin-top: 4px; border-top: 1px solid var(--c-border); border-radius: 0 0 6px 6px; font-size: 12px; color: var(--c-muted); }
+
+/* --- Tabs --- */
+#tabs {
+  display: flex;
+  gap: 2px;
+  padding: 4px 8px 0;
+  background: var(--c-bg-alt);
+  border-bottom: 1px solid var(--c-border);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  flex: none;
+}
+#tabs[hidden] { display: none; }
+.tab {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: 240px;
+  min-width: 0;
+  flex: none;
+  padding: 4px 4px 5px 10px;
+  margin-bottom: -1px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  font-size: 13px;
+  color: var(--c-muted);
+  cursor: pointer;
+  user-select: none;
+}
+.tab[data-kind='pdf'] .tab-name::before { content: 'PDF'; font-size: 9px; padding: 0 3px; margin-right: 5px; border: 1px solid var(--c-border); border-radius: 3px; vertical-align: 1px; }
+.tab:hover { color: var(--c-fg); background: var(--c-border); }
+.tab.on { color: var(--c-fg); background: var(--c-bg); border-color: var(--c-border); }
+.tab-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab-close { padding: 0 4px; font-size: 11px; line-height: 16px; color: var(--c-muted); visibility: hidden; }
+.tab:hover .tab-close, .tab.on .tab-close { visibility: visible; }
+.tab-close:hover { color: var(--c-fg); }
+
+/* --- Layout --- */
 #app {
   --split: 0.5;
-  --zoom: 1; /* масштаб текста заметки, ставится из main.ts */
+  --zoom: 1; /* note text zoom, set from main.ts */
   --editor-font-size: calc(14.5px * var(--zoom));
   flex: 1;
   display: flex;
@@ -207,7 +275,7 @@ button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
   #sidebar { width: auto; max-height: 40%; border-right: 0; border-bottom: 1px solid var(--c-border); }
 }
 
-/* --- Дерево файлов --- */
+/* --- File tree --- */
 #sidebar-head {
   padding: 10px 12px;
   font-weight: 600;
@@ -241,12 +309,12 @@ button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
 #tree summary:hover, #tree a:hover { background: var(--c-border); }
 #tree a.active { background: var(--c-selection); }
 
-/* --- Превью --- */
+/* --- Preview --- */
 #preview { position: relative; }
-/* блоки вне экрана не раскладываются и не рисуются: важно для больших документов */
+/* off-screen blocks are not laid out or painted: important for large documents */
 #preview > .b { content-visibility: auto; contain-intrinsic-size: auto 60px; }
 .markdown-body {
-  max-width: var(--read-width, 1200px); /* задаётся ползунком на панели */
+  max-width: var(--read-width, 1200px); /* set by the slider on the toolbar */
   margin: 0 auto;
   padding: 24px 32px 64px;
   font: calc(16px * var(--zoom, 1)) / 1.65 var(--font-read);
@@ -319,7 +387,7 @@ button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
 .hljs-emphasis { font-style: italic; }
 .hljs-strong { font-weight: 700; }
 
-/* --- Оверлеи --- */
+/* --- Overlays --- */
 #dropzone {
   position: fixed;
   inset: 0;
@@ -452,7 +520,7 @@ body[data-kind='pdf'] #stats { display: none; }
 #pdf-outline summary button { padding-left: 2px; }
 
 #pdf-main { flex: 1; position: relative; min-width: 0; background: var(--c-bg-alt); }
-/* PDFViewer требует абсолютно позиционированный контейнер */
+/* PDFViewer requires an absolutely positioned container */
 #pdf-container { position: absolute; inset: 0; overflow: auto; outline: none; }
 #pdf-loading {
   position: absolute;
@@ -465,7 +533,7 @@ body[data-kind='pdf'] #stats { display: none; }
 #pdf-pane .pdfViewer { padding: 12px 0; }
 #pdf-pane .pdfViewer .page { box-shadow: 0 1px 6px rgb(0 0 0 / 0.18); border: 0; margin: 0 auto 12px; }
 
-/* инверсия страниц и кнопка инверсии имеют смысл только в тёмной теме */
+/* page inversion and its button only make sense in the dark theme */
 #pdf-invert { display: none; }
 :root[data-theme='dark'] #pdf-invert { display: inline-block; }
 :root[data-theme='dark'] #pdf-pane.invert .page canvas,
@@ -494,7 +562,7 @@ body[data-kind='pdf'] #stats { display: none; }
   #pdf-find { width: 120px; }
 }
 
-/* --- Заметки к тексту --- */
+/* --- Notes on text --- */
 #notes-count:not(:empty) {
   margin-left: 5px;
   padding: 0 6px;
@@ -613,7 +681,7 @@ body[data-kind='pdf'] #stats { display: none; }
 button.primary { background: var(--c-accent); color: #fff; }
 button.primary:hover { background: var(--c-accent); filter: brightness(1.1); }
 
-/* подсветка фрагментов */
+/* passage highlighting */
 :root { --c-note: rgb(255 208 0 / 0.32); --c-note-active: rgb(255 140 0 / 0.55); --c-note-mark: rgb(230 170 0); }
 ::highlight(note) { background-color: var(--c-note); }
 ::highlight(note-active) { background-color: var(--c-note-active); }
