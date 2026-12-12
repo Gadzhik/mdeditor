@@ -82,6 +82,13 @@ export class Preview {
     return this.inFlight
   }
 
+  /** Source line of the heading a "#slug" link points to, or null. */
+  lineOfSlug(slug: string): number | null {
+    const sel = `[data-slug="${CSS.escape(slug)}"]`
+    for (const b of this.blocks) if (b.el.matches(sel) || b.el.querySelector(sel)) return b.start
+    return null
+  }
+
   render(text: string) {
     if (this.inFlight) this.queued = text
     else this.post(text)

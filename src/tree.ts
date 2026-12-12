@@ -107,6 +107,11 @@ export class FileTree {
     return this.nodes.has(path)
   }
 
+  fileHandle(path: string): FileSystemFileHandle | null {
+    const h = this.nodes.get(path)?.handle
+    return h?.kind === 'file' ? (h as FileSystemFileHandle) : null
+  }
+
   open(path: string) {
     const n = this.nodes.get(path)
     if (n) this.onOpen(n.handle as FileSystemFileHandle, n.path)

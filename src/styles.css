@@ -119,6 +119,9 @@ button {
 }
 button:hover { background: var(--c-border); }
 button.icon { padding: 4px 8px; font-size: 16px; line-height: 1; }
+#nav-ctl { display: inline-flex; gap: 0; }
+#nav-ctl button.icon { padding: 4px 6px; }
+button:disabled { opacity: 0.35; cursor: default; background: none; }
 #filename {
   margin-left: 8px;
   color: var(--c-muted);

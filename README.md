@@ -16,6 +16,7 @@ A fast Markdown editor and PDF reader that runs in your browser. Everything stay
 - **PDF:** page thumbnails, outline, text search, zoom, dark mode for pages.
 - **Notes on text:** select a passage in a note or a PDF and attach a comment. Notes are stored in `*.notes.json` next to the document and can be exported to Markdown.
 - **Memory:** reading position and zoom are remembered for every document.
+- **Back / Forward / Home:** after following a link or an outline entry, return to where you were, as in a browser.
 - Light and dark themes, adjustable text width.
 
 | Notes on text | PDF reader |
@@ -164,6 +165,18 @@ Every open document, note or PDF, has a tab under the toolbar (the tab row appea
 - **✕** on a tab or a middle click closes it; for a note with unsaved changes the editor asks first.
 - The tabs, their unsaved changes and the active note come back after a restart. If the browser has forgotten the permission for a file, click its tab: the browser asks again.
 
+### Back, Forward, Home
+
+The **←**, **→** and **⌂** buttons next to ☰ work like a browser's. Every jump is remembered: a link in a note or a PDF, an outline entry, a page thumbnail, a page number typed in, a note in the notes panel, or a file opened from the tree, **Recent**, **Open**, drag & drop or Explorer. Switching tabs and plain scrolling are not jumps.
+
+- **←** returns to the place you jumped from, in the same or another file; **→** goes forward again.
+- **⌂** returns to where the chain of jumps started (forward stays available).
+- Hover a button to see where it leads. A closed file is reopened; a deleted one is skipped.
+- Keys: `Alt+←` / `Alt+→` / `Alt+Home`, or the side buttons of the mouse.
+- The history survives a restart.
+
+Links inside notes may point to a heading of the same note (`[Schedule](#schedule)`), to a heading of another note (`[idea](ideas.md#dark-theme)`) or to a PDF page (`[rule](books/typography.pdf#page=5)`). Heading anchors are formed as on GitHub: lower case, spaces become `-`, punctuation is dropped.
+
 ### Working with a folder (notes, documentation)
 
 1. Click **Folder** and choose a directory (or drop it onto the window).
@@ -260,6 +273,7 @@ The export contains all the document's notes in text order: location (page N or 
 | `Alt+[` / `Alt+]` | Narrower / wider preview text (100 px step) |
 | `Ctrl+=` / `Ctrl+−` / `Ctrl+0` | Note text zoom: in / out / 100% |
 | `Ctrl+wheel` | Note text zoom |
+| `Alt+←` / `Alt+→` / `Alt+Home` | Back / Forward / Home (also the mouse side buttons) |
 | `Alt+N` | Note on the selected passage (PDF too) |
 | `Ctrl+Enter` / `Esc` | Save / close a note (in the note window) |
 | `Ctrl+B` / `Ctrl+I` | Bold / italic (press again to remove) |
@@ -347,6 +361,7 @@ The `dist/` build is plain static files that any web server can serve.
 | `src/storage.ts` | IndexedDB: draft and saved file access handles |
 | `src/recent.ts` | History of opened files |
 | `src/zoom.ts` | Smooth Ctrl+wheel and pinch zoom |
+| `src/nav.ts` | Back / Forward / Home history |
 | `src/i18n.ts` | Interface translations (English, Russian) |
 | `src/theme.ts`, `src/styles.css` | Themes and styles |
 

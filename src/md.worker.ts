@@ -80,6 +80,32 @@ function highlightCode(code: string, info: string): string {
 
 const md = new MarkdownIt({ html: true, linkify: true, highlight: highlightCode }).use(taskLists)
 
+/** GitHub-style heading anchors: "## Line length" is reached with "#line-length". */
+function slugify(text: string) {
+  return text
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+    .replace(/\s/g, '-')
+}
+
+// data-slug rather than id: a heading called "Preview" must not clash with the app's #preview
+md.core.ruler.push('heading_slugs', (state) => {
+  const seen = new Map<string, number>()
+  const toks = state.tokens
+  for (let i = 0; i < toks.length; i++) {
+    if (toks[i].type !== 'heading_open') continue
+    const text = (toks[i + 1]?.children ?? [])
+      .filter((c) => c.type === 'text' || c.type === 'code_inline')
+      .map((c) => c.content)
+      .join('')
+    const base = slugify(text)
+    const n = seen.get(base) ?? 0
+    seen.set(base, n + 1)
+    toks[i].attrSet('data-slug', n ? `${base}-${n}` : base)
+  }
+})
+
 /** Splits the token stream into top-level blocks (paragraph, list, table...). */
 function splitBlocks(tokens: Token[]): Token[][] {
   const out: Token[][] = []

@@ -13,6 +13,7 @@ import { caretAt, previewIndex, previewSelection, resolveInSource } from './anch
 import { LANGS, applyStatic, fmtDate, fmtNumber, lang, plural, setLang, t } from './i18n'
 import { recentAdd, recentClear, recentList, recentRemove, type RecentEntry } from './recent'
 import { smoothWheelZoom } from './zoom'
+import { Nav, type Loc } from './nav'
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
 
@@ -76,7 +77,7 @@ const editor = createEditor(editorPane, onChange, () => {
 })
 const preview = new Preview(previewEl, onPreviewRendered, () => scheduleRender())
 const sync = new ScrollSync(editor.view, previewPane, previewEl)
-const tree = new FileTree($('tree'), (handle, path) => void openFromTree(handle, path))
+const tree = new FileTree($('tree'), (handle, path) => void nav.jump(() => openFromTree(handle, path)))
 
 function updateTitle() {
   if (pdf) {
@@ -350,6 +351,9 @@ let viewKey: string | null = null // IndexedDB key of the current document's vie
 let viewSeq = 0
 let viewReady = false // there is no position to take before the first document loads
 let pendingLine: number | null = null // waits for the preview to render
+// Back / Forward and links: where the next loaded note should open instead of its saved place
+let navLine: number | null = null
+let navSlug: string | null = null // a heading, found once the preview is rendered
 let lineBeforePdf = 0
 
 /** Source line at the top edge of the visible pane. */
@@ -373,6 +377,11 @@ function restoreLine(line: number) {
 
 function onPreviewRendered() {
   highlightPreview()
+  if (navSlug !== null && !preview.busy) {
+    const line = preview.lineOfSlug(navSlug)
+    navSlug = null
+    if (line !== null) return restoreLine(line)
+  }
   if (pendingLine === null) return sync.syncFromEditor()
   if (mode !== 'editor' && !preview.busy) {
     sync.scrollPreviewToLine(pendingLine)
@@ -407,16 +416,19 @@ function saveViewNow() {
 async function restoreView(record: boolean) {
   const seq = ++viewSeq
   viewKey = null
+  // taken now: the caller clears them once loading has started
+  const target = navLine
+  const toHeading = navSlug !== null
+  navLine = null
   const key = await viewKeyFor(doc.handle, doc.path, doc.name)
   const state = await kvGet<ViewState>(key)
   if (seq !== viewSeq) return // another document was opened while we were reading
   viewKey = key
   if (record && doc.handle) void recentAdd({ name: doc.name, kind: 'md', handle: doc.handle, where: doc.path, posKey: key })
   applyZoom(state?.zoom ?? defaultZoom())
-  if (state) {
-    editor.setCursor(state.cursor)
-    restoreLine(state.line)
-  }
+  if (state) editor.setCursor(state.cursor)
+  if (target !== null) restoreLine(target)
+  else if (state && !toHeading) restoreLine(state.line)
 }
 
 function defaultZoom() {
@@ -564,7 +576,9 @@ async function pathInFolder(handle: FileSystemFileHandle): Promise<string | null
 async function openFileDialog() {
   try {
     const f = await openFile()
-    if (f) await openAny(f.file, f.handle, f.handle ? await pathInFolder(f.handle) : null)
+    if (!f) return
+    const path = f.handle ? await pathInFolder(f.handle) : null
+    await nav.jump(() => openAny(f.file, f.handle, path))
   } catch (e) {
     toast(t('toast.openFailed', { e: (e as Error).message }))
   }
@@ -629,6 +643,9 @@ function getReader() {
         findCount: $('pdf-find-count'),
       })
     r.onNoteClick = (id, near) => notesUI.edit(id, near)
+    r.onJump = () => nav.record()
+    r.onBack = () => void nav.back()
+    r.onForward = () => void nav.forward()
     readerInstance = r
     return r
   })
@@ -891,6 +908,7 @@ async function persistNotes(interactive: boolean) {
 }
 
 function revealNote(n: Note) {
+  nav.record()
   if (n.anchor.kind === 'pdf') return readerInstance?.revealNote(n.id, n.anchor.rects)
   const r = editor.noteRanges().find((x) => x.id === n.id)
   if (!r) return toast(t('toast.noteNotFound'))
@@ -1224,6 +1242,13 @@ window.addEventListener(
   (e) => {
     const mod = e.ctrlKey || e.metaKey
     const k = e.key.toLowerCase()
+    // Alt+Left / Alt+Right / Alt+Home: history, as in browsers and VS Code (also over the editor's own Alt+arrows)
+    if (e.altKey && !mod && !e.shiftKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'Home')) {
+      e.preventDefault()
+      e.stopPropagation()
+      void (e.key === 'ArrowLeft' ? nav.back() : e.key === 'ArrowRight' ? nav.forward() : nav.home())
+      return
+    }
     if (e.altKey && !mod && !e.shiftKey && e.code === 'KeyN') {
       e.preventDefault()
       return addFromSelection()
@@ -1260,15 +1285,130 @@ window.addEventListener(
   true,
 )
 
-// links to other .md files inside the folder open in the editor
+// links: "#heading" in this note, other files in the folder, "file.md#heading", "file.pdf#page=N"
 previewEl.addEventListener('click', (e) => {
   const a = (e.target as Element).closest('a')
   const href = a?.getAttribute('href')
-  if (!href || href.startsWith('#') || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return
+  if (!href || /^([a-z][a-z0-9+.-]*:|\/\/)/i.test(href)) return
   e.preventDefault()
-  const p = doc.path && tree.root ? resolvePath(doc.path, href) : null
-  if (p && tree.has(p)) tree.open(p)
-  else toast(t('toast.linkOutside'))
+  void followLink(href)
+})
+
+async function followLink(href: string) {
+  const at = href.indexOf('#')
+  const file = at < 0 ? href : href.slice(0, at)
+  let hash = ''
+  try {
+    hash = at < 0 ? '' : decodeURIComponent(href.slice(at + 1))
+  } catch {
+    hash = href.slice(at + 1)
+  }
+  if (!file) return goToHeading(hash)
+  const p = doc.path && tree.root ? resolvePath(doc.path, file) : null
+  const handle = p ? tree.fileHandle(p) : null
+  if (!p || !handle) return toast(t('toast.linkOutside'))
+  if (p === doc.path) return goToHeading(hash)
+  const page = /^page=(\d+)$/i.exec(hash)?.[1]
+  await nav.jump(async () => {
+    navSlug = hash && !isPdf(p) ? hash.toLowerCase() : null
+    await openFromTree(handle, p)
+    if (page && pdf?.path === p) (await getReader()).jumpTo({ page: +page })
+    if (doc.path !== p) navSlug = null // the file did not open
+  })
+}
+
+/** Scroll to a heading of the shown note, remembering where we were. */
+function goToHeading(slug: string) {
+  if (!slug) return
+  const line = preview.lineOfSlug(slug.toLowerCase())
+  if (line === null) return toast(t('nav.noHeading', { name: slug }))
+  if (Math.abs(topLine() - line) >= 1) nav.record()
+  restoreLine(line)
+}
+
+// --- Back / Forward / Home -----------------------------------------------------
+
+/** The place on screen, for the history. The empty note under the PDFs has no tab to return to. */
+function currentLoc(): Loc | null {
+  if (pdf) {
+    const p = readerInstance?.position()
+    return p ? { tabId: pdf.id, kind: 'pdf', name: pdf.name, path: pdf.path, handle: pdf.handle, page: p.page, frac: p.frac } : null
+  }
+  if (!viewReady || !tabs.includes(doc)) return null
+  return { tabId: doc.id, kind: 'md', name: doc.name, path: doc.path, handle: doc.handle, line: pendingLine ?? topLine() }
+}
+
+const sameFile = async (a: FileSystemFileHandle | null, b: FileSystemFileHandle | null) => !!a && !!b && (await a.isSameEntry(b))
+
+async function goLoc(loc: Loc): Promise<boolean> {
+  let tab: Tab | null = tabs.find((x) => x.id === loc.tabId) ?? (loc.handle ? await findTab(loc.kind, loc.handle) : null)
+  if (tab && tab.kind !== loc.kind) tab = null
+  try {
+    if (loc.kind === 'md') {
+      const line = loc.line ?? 0
+      if (tab && tab === doc) {
+        closePdf()
+        restoreLine(line)
+        return true
+      }
+      navLine = line
+      if (tab) await showTab(tab)
+      else if (loc.handle && (await ensurePermission(loc.handle, 'read'))) await openAny(await loc.handle.getFile(), loc.handle, loc.path)
+      else return false
+      return !pdf && (doc === tab || (await sameFile(doc.handle, loc.handle)))
+    }
+    if (tab) await showTab(tab)
+    else if (loc.handle && (await ensurePermission(loc.handle, 'read'))) await openPdf(await loc.handle.getFile(), loc.handle, loc.path)
+    else return false
+    if (!pdf || (pdf !== tab && !(await sameFile(pdf.handle, loc.handle)))) return false
+    readerInstance?.jumpTo({ page: loc.page ?? 1, frac: loc.frac })
+    return true
+  } catch (err) {
+    if ((err as DOMException).name === 'NotFoundError') {
+      toast(t('recent.missing', { name: loc.name }))
+      if (loc.handle) void recentRemove(loc.handle)
+    } else {
+      toast(t('toast.openFailed', { e: (err as Error).message }))
+    }
+    return false
+  } finally {
+    navLine = null
+  }
+}
+
+function describeLoc(loc: Loc) {
+  return loc.kind === 'pdf'
+    ? t('nav.wherePage', { name: loc.name, n: loc.page ?? 1 })
+    : t('nav.whereLine', { name: loc.name, n: Math.floor(loc.line ?? 0) + 1 })
+}
+
+const navButtons = [
+  ['btn-back', 'back'],
+  ['btn-forward', 'forward'],
+  ['btn-home', 'home'],
+] as const
+
+function updateNav() {
+  for (const [id, dir] of navButtons) {
+    const b = $<HTMLButtonElement>(id)
+    const to = nav.peek(dir)
+    b.disabled = dir === 'forward' ? !nav.canForward : !nav.canBack
+    b.title = t(`nav.${dir}.title`) + (to ? `\n${describeLoc(to)}` : '')
+  }
+}
+
+const nav = new Nav({ current: currentLoc, go: goLoc, changed: updateNav })
+$('btn-back').onclick = () => void nav.back()
+$('btn-forward').onclick = () => void nav.forward()
+$('btn-home').onclick = () => void nav.home()
+// the side buttons of the mouse, as in a browser
+window.addEventListener('mousedown', (e) => {
+  if (e.button === 3 || e.button === 4) e.preventDefault()
+})
+window.addEventListener('mouseup', (e) => {
+  if (e.button !== 3 && e.button !== 4) return
+  e.preventDefault()
+  void (e.button === 3 ? nav.back() : nav.forward())
 })
 
 // drag & drop of a file or folder
@@ -1305,9 +1445,10 @@ window.addEventListener('drop', async (e) => {
     if (handle?.kind === 'directory') return void (await openFolder(handle as FileSystemDirectoryHandle))
     if (handle) {
       const fh = handle as FileSystemFileHandle
-      await openAny(await fh.getFile(), fh, await pathInFolder(fh))
+      const [f, path] = [await fh.getFile(), await pathInFolder(fh)]
+      await nav.jump(() => openAny(f, fh, path))
     } else if (file) {
-      await openAny(file, null, null)
+      await nav.jump(() => openAny(file, null, null))
     }
   } catch (e) {
     toast(t('toast.openFailed', { e: (e as Error).message }))
@@ -1397,7 +1538,8 @@ async function openRecent(e: RecentEntry) {
   try {
     if (!(await ensurePermission(e.handle, 'read'))) return
     const file = await e.handle.getFile()
-    await openAny(file, e.handle, await pathInFolder(e.handle))
+    const path = await pathInFolder(e.handle)
+    await nav.jump(() => openAny(file, e.handle, path))
   } catch (err) {
     if ((err as DOMException).name === 'NotFoundError') {
       toast(t('recent.missing', { name: e.name }))
@@ -1468,7 +1610,8 @@ function handleLaunches() {
     const h = files?.find((f): f is FileSystemFileHandle => f.kind === 'file')
     if (!h) return
     try {
-      await openAny(await h.getFile(), h, await pathInFolder(h))
+      const [f, path] = [await h.getFile(), await pathInFolder(h)]
+      await nav.jump(() => openAny(f, h, path))
     } catch (e) {
       toast(t('toast.openFailed', { e: (e as Error).message }))
     }
@@ -1560,6 +1703,8 @@ async function init() {
     persistTabs()
     renderTabs()
   }
+
+  await nav.load()
 
   // a file opened from the system is handled last: it takes priority over the draft and the previous PDF
   handleLaunches()

@@ -104,6 +104,14 @@ export class ScrollSync {
     return blk.top + (line - Math.floor(line)) * blk.height + this.docOffset()
   }
 
+  /**
+   * Top of the preview content in the pane's scroll coordinates. offsetTop is not enough:
+   * it counts from the nearest positioned ancestor, which is above the toolbar and the tab row.
+   */
+  private previewBase(): number {
+    return this.preview.getBoundingClientRect().top - this.pane.getBoundingClientRect().top - this.pane.clientTop + this.pane.scrollTop
+  }
+
   private lineToY(line: number): number {
     const els = this.preview.children
     if (!els.length) return 0
@@ -114,7 +122,7 @@ export class ScrollSync {
       if (+(els[mid] as HTMLElement).dataset.line! <= line) lo = mid
       else hi = mid - 1
     }
-    const base = this.preview.offsetTop
+    const base = this.previewBase()
     const a = span(els[lo], base)
     if (line < a.start) return 0
     if (line < a.end) return a.top + ((line - a.start) / (a.end - a.start)) * (a.bottom - a.top)
@@ -144,7 +152,7 @@ export class ScrollSync {
   private yToLine(y: number): number {
     const els = this.preview.children
     if (!els.length) return 0
-    const base = this.preview.offsetTop
+    const base = this.previewBase()
     let lo = 0, hi = els.length - 1
     while (lo < hi) {
       const mid = (lo + hi + 1) >> 1

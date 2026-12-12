@@ -83,6 +83,11 @@ export class PdfReader {
   private noteRects = new Map<number, { id: string; title: string; r: PdfRect }[]>()
   private flashId: string | null = null
   onNoteClick: ((id: string, near: DOMRect) => void) | null = null
+  // history: called before a link, outline entry, thumbnail or page number moves the view
+  onJump: (() => void) | null = null
+  onBack: (() => void) | null = null
+  onForward: (() => void) | null = null
+  private jumpAfterLoad: { page: number; frac: number } | null = null
 
   constructor(private ui: PdfUi) {
     this.viewer = new PDFViewer({
@@ -93,16 +98,23 @@ export class PdfReader {
       findController: this.finder,
     })
     this.link.setViewer(this.viewer)
+    // pdf.js reports jumps to its history object: ours forwards them to the app's history
+    this.link.setHistory({
+      pushCurrentPosition: () => this.onJump?.(),
+      push() {},
+      pushPage() {},
+      back: () => this.onBack?.(),
+      forward: () => this.onForward?.(),
+    } as unknown as Parameters<InstanceType<typeof PDFLinkService>['setHistory']>[0])
 
     this.bus.on('pagesinit', () => {
       const pos = this.restore
       this.restore = null
       this.viewer.currentScaleValue = pos?.scale ?? lastScale.get() ?? 'page-width'
       this.applyingSaved = false
-      if (pos && pos.page <= this.viewer.pagesCount) {
-        const div = this.viewer.getPageView(pos.page - 1).div
-        ui.container.scrollTop = div.offsetTop + pos.frac * div.clientHeight
-      }
+      const target = this.jumpAfterLoad ?? pos
+      this.jumpAfterLoad = null
+      if (target) this.scrollToPos(target)
     })
     // pdf.js recreates the page content on redraw: put the highlights back
     this.bus.on('pagerendered', ({ pageNumber }: { pageNumber: number }) => this.drawNotes(pageNumber))
@@ -160,7 +172,7 @@ export class PdfReader {
     )
     ui.page.addEventListener('change', () => {
       const n = Math.round(+ui.page.value)
-      if (n >= 1 && n <= this.viewer.pagesCount) this.viewer.currentPageNumber = n
+      if (n >= 1 && n <= this.viewer.pagesCount) this.link.goToPage(n)
       else ui.page.value = String(this.viewer.currentPageNumber)
     })
     ui.scale.addEventListener('change', () => {
@@ -190,7 +202,7 @@ export class PdfReader {
     )
     ui.thumbs.addEventListener('click', (e) => {
       const item = (e.target as HTMLElement).closest<HTMLElement>('[data-page]')
-      if (item) this.viewer.currentPageNumber = +item.dataset.page!
+      if (item) this.link.goToPage(+item.dataset.page!)
     })
     ui.outline.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest<HTMLElement & { _item?: OutlineItem }>('[data-o]')
@@ -236,6 +248,7 @@ export class PdfReader {
 
   async close() {
     clearTimeout(this.saveTimer)
+    this.jumpAfterLoad = null
     if (this.doc) this.savePosNow()
     this.clearSearch()
     this.viewer.setDocument(null as unknown as PDFDocumentProxy)
@@ -409,12 +422,30 @@ export class PdfReader {
   }
 
   private savePosNow() {
-    if (!this.doc || this.restore || !this.viewer.pagesCount) return
+    const p = this.position()
+    if (!p) return
+    void kvSet(this.posKey, { ...p, scale: this.viewer.currentScaleValue, pages: this.viewer.pagesCount } satisfies SavedPos)
+  }
+
+  /** The page at the top of the view and how far into it the view starts. */
+  position(): { page: number; frac: number } | null {
+    if (!this.doc || this.restore || !this.viewer.pagesCount) return null
     const page = this.viewer.currentPageNumber
     const div = this.viewer.getPageView(page - 1)?.div
-    if (!div) return
-    const frac = (this.ui.container.scrollTop - div.offsetTop) / (div.clientHeight || 1)
-    void kvSet(this.posKey, { page, frac, scale: this.viewer.currentScaleValue, pages: this.viewer.pagesCount } satisfies SavedPos)
+    if (!div) return null
+    return { page, frac: (this.ui.container.scrollTop - div.offsetTop) / (div.clientHeight || 1) }
+  }
+
+  /** Scroll to a position; a document that is still loading goes there once its pages are laid out. */
+  jumpTo(pos: { page: number; frac?: number }) {
+    if (this.doc && !this.restore && this.viewer.pagesCount) this.scrollToPos(pos)
+    else this.jumpAfterLoad = { page: pos.page, frac: pos.frac ?? 0 }
+  }
+
+  private scrollToPos(pos: { page: number; frac?: number }) {
+    if (pos.page < 1 || pos.page > this.viewer.pagesCount) return
+    const div = this.viewer.getPageView(pos.page - 1).div
+    this.ui.container.scrollTop = div.offsetTop + (pos.frac ?? 0) * div.clientHeight
   }
 
   /** Scroll the thumbnail panel to the current page (when the panel is shown again). */
